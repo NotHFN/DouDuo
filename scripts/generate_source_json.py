@@ -79,6 +79,7 @@ def main() -> None:
         if isinstance(k, str) and k.startswith("NS") and k.endswith("UsageDescription") and isinstance(v, str)
     }
 
+    footer = "" if "未签名 IPA" in notes else "\n\n安装包为未签名 IPA，请使用个人证书自行签名安装。"
     source = {
         "name": f"{name} 自用源",
         "subtitle": f"{args.developer} 的 DouDuo 定制版未签名 IPA 源",
@@ -97,8 +98,7 @@ def main() -> None:
                 "subtitle": "自用定制版抖音客户端（未签名 IPA）",
                 "localizedDescription": (
                     "基于 81199000/DouDuo（GPL-3.0）构建的自用定制版，支持与官方版双开共存。\n\n"
-                    f"最新版本说明（{version}）：\n{notes}\n\n"
-                    "安装包为未签名 IPA，请使用个人证书自行签名安装。"
+                    f"最新版本说明（{version}）：\n{notes}{footer}"
                 ),
                 "iconURL": args.icon_url,
                 "tintColor": "FE2C55",

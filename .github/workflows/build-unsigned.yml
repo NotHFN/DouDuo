@@ -47,7 +47,9 @@ jobs:
 
       - name: 安装 XcodeGen
         run: |
-          brew install xcodegen || brew upgrade xcodegen
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install xcodegen
+          fi
           xcodegen --version
 
       - name: 还原 VLCKit（约 1GB，走缓存）
