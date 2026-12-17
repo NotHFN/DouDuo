@@ -1201,13 +1201,16 @@ struct DYGrid: View {
     var onWeb: (() -> Void)? = nil
     /// 可选头部视图：放进同一个 ScrollView 里，随作品网格一起向上滚出可视区
     var header: AnyView? = nil
+    /// 可选吸顶视图：位于 header 下方，向上滚动时固定在 ScrollView 顶部（如「我的」页标签栏）
+    var pinnedHeader: AnyView? = nil
     /// 传 header 时仅给网格本身挂无障碍标识，避免把头部按钮算进作品列表
     var gridIdentifier: String? = nil
-    /// 向上滚动超过头部区域（约 120pt）时回调（用于顶栏显示紧凑标题）
+    /// 向上滚动超过头部区域时回调（用于顶栏显示紧凑标题）
     var onHeaderHidden: ((Bool) -> Void)? = nil
     private let cols = [GridItem(.adaptive(minimum: 140), spacing: 2)]
     @State private var focusVisible = false
     @State private var userScrolled = false
+    @State private var headerHeight: CGFloat = 0
 
     @ViewBuilder
     private func gridButton(_ i: Int, _ a: DYAweme) -> some View {
@@ -1243,37 +1246,53 @@ struct DYGrid: View {
     }
 
     var body: some View {
+        let collapseOffset = headerHeight > 0 ? min(140, max(56, headerHeight - 56)) : 120
         // 底部哨兵只在真正滚进可视区时才翻页：ScrollView 的非惰性子视图会立刻 onAppear，
         // 直接 onAppear 会一页接一页把作者作品全拉下来。
         GeometryReader { outer in
           ScrollViewReader { proxy in
             ScrollView {
-                if let header { header }
-                LazyVGrid(columns: cols, spacing: 2) {
-                    ForEach(Array(items.enumerated()), id: \.element.id) { i, a in
-                        gridButton(i, a)
+                VStack(spacing: 0) {
+                    if let header {
+                        header
+                            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { headerHeight = $0 }
                     }
-                }
-                .modifier(DYOptionalAccessibilityID(id: gridIdentifier))
-                if let error {
-                    if onRetry != nil || onWeb != nil {
-                        DYSearchErrorView(message: error, onRetry: onRetry, onWeb: onWeb)
-                    } else {
-                        Text(error).font(.footnote).foregroundStyle(.secondary)
-                            .multilineTextAlignment(.center).padding(24)
-                    }
-                } else if loading {
-                    ProgressView().tint(.primary).padding(24)
-                } else if items.isEmpty {
-                    Text("这里还没有内容").font(.footnote).foregroundStyle(.secondary).padding(40)
-                } else if hasMore {
-                    Color.clear
-                        .frame(height: 40)
-                        .background(
-                            GeometryReader { g in
-                                Color.clear.preference(key: DYBottomYKey.self, value: g.frame(in: .named("ddgrid")).minY)
+                    LazyVGrid(columns: cols, spacing: 2, pinnedViews: pinnedHeader == nil ? [] : [.sectionHeaders]) {
+                        if let pinnedHeader {
+                            Section {
+                                ForEach(Array(items.enumerated()), id: \.element.id) { i, a in
+                                    gridButton(i, a)
+                                }
+                            } header: {
+                                pinnedHeader
                             }
-                        )
+                        } else {
+                            ForEach(Array(items.enumerated()), id: \.element.id) { i, a in
+                                gridButton(i, a)
+                            }
+                        }
+                    }
+                    .modifier(DYOptionalAccessibilityID(id: gridIdentifier))
+                    if let error {
+                        if onRetry != nil || onWeb != nil {
+                            DYSearchErrorView(message: error, onRetry: onRetry, onWeb: onWeb)
+                        } else {
+                            Text(error).font(.footnote).foregroundStyle(.secondary)
+                                .multilineTextAlignment(.center).padding(24)
+                        }
+                    } else if loading {
+                        ProgressView().tint(.primary).padding(24)
+                    } else if items.isEmpty {
+                        Text("这里还没有内容").font(.footnote).foregroundStyle(.secondary).padding(40)
+                    } else if hasMore {
+                        Color.clear
+                            .frame(height: 40)
+                            .background(
+                                GeometryReader { g in
+                                    Color.clear.preference(key: DYBottomYKey.self, value: g.frame(in: .named("ddgrid")).minY)
+                                }
+                            )
+                    }
                 }
             }
             .coordinateSpace(name: "ddgrid")
@@ -1290,7 +1309,7 @@ struct DYGrid: View {
                 if loadOnlyOnUserScroll, phase == .interacting { userScrolled = true }
             }
             .onScrollGeometryChange(for: Bool.self) { geo in
-                geo.contentOffset.y + geo.contentInsets.top > 120
+                geo.contentOffset.y + geo.contentInsets.top > collapseOffset
             } action: { _, past in
                 onHeaderHidden?(past)
             }
@@ -2695,18 +2714,8 @@ struct DYMineScreen: View {
         }
     }
 
-    private var content: some View {
+    private var mineProfileHeader: some View {
         VStack(spacing: 0) {
-            if embedded {
-                // 跟信息页「消息」标题同字号、同高度、同位置
-                HStack {
-                    Text("我的").font(.title2.weight(.semibold))
-                    Spacer(minLength: 0)
-                }
-                .padding(.horizontal, 20)
-                .frame(height: theme.messages.headerHeight)
-                .accessibilityIdentifier("douyin.mine.title")
-            }
             header.padding(.horizontal, 16).padding(.bottom, 12)
             if user != nil {
                 Button { showUpload = true } label: {
@@ -2719,7 +2728,11 @@ struct DYMineScreen: View {
                 .padding(.horizontal, 16).padding(.bottom, 10)
                 .accessibilityIdentifier("douyin.mine.upload")
             }
+        }
+    }
 
+    private func mineTabHeader(opaque: Bool) -> some View {
+        VStack(spacing: 0) {
             HStack(spacing: 22) {
                 ForEach(DYListKind.allCases) { k in
                     Button { kind = k } label: {
@@ -2733,6 +2746,7 @@ struct DYMineScreen: View {
                     .accessibilityIdentifier("douyin.mine.\(k.rawValue)")
                 }
             }
+            .padding(.top, opaque ? 4 : 0)
             .padding(.bottom, 6)
 
             if kind == .collect && !managing {
@@ -2780,8 +2794,27 @@ struct DYMineScreen: View {
                 }
                 .padding(.horizontal, 16).padding(.bottom, 6)
             }
+        }
+        .frame(maxWidth: .infinity)
+        .background(opaque ? Color.ddBackground : .clear)
+    }
+
+    private var content: some View {
+        VStack(spacing: 0) {
+            if embedded {
+                // 跟信息页「消息」标题同字号、同高度、同位置
+                HStack {
+                    Text("我的").font(.title2.weight(.semibold))
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, 20)
+                .frame(height: theme.messages.headerHeight)
+                .accessibilityIdentifier("douyin.mine.title")
+            }
 
             if kind == .collect && collectSub != .video {
+                mineProfileHeader
+                mineTabHeader(opaque: false)
                 Group {
                     switch collectSub {
                     case .folders: DYCollectsFoldersScreen(bridge: bridge, onAuthor: onAuthor, embedded: true)
@@ -2798,13 +2831,19 @@ struct DYMineScreen: View {
                            removeTitle: kind == .later ? "移出稍后再看" : nil,
                            onRemove: kind == .later ? { a in Task { await removeLater(a, from: m) } } : nil,
                            onRefresh: { await pullRefresh(m) },
-                           selection: managing && kind.supportsBatch ? $picked : nil) { i in
+                           selection: managing && kind.supportsBatch ? $picked : nil,
+                           header: AnyView(mineProfileHeader),
+                           pinnedHeader: AnyView(mineTabHeader(opaque: true))) { i in
                     open = DYListTarget(title: kind.title, items: m.items, start: i, model: m)
                 }
                 .id(kind)
                 .safeAreaInset(edge: .bottom, spacing: 0) {
                     if managing && kind.supportsBatch { batchBar(m) }
                 }
+            } else {
+                mineProfileHeader
+                mineTabHeader(opaque: false)
+                Spacer(minLength: 0)
             }
         }
         .background(alignment: .top) {
@@ -3131,11 +3170,14 @@ private struct DYMineList: View {
     var onRemove: ((DYAweme) -> Void)? = nil
     var onRefresh: (() async -> Void)? = nil
     var selection: Binding<Set<String>>? = nil
+    var header: AnyView? = nil
+    var pinnedHeader: AnyView? = nil
     let onOpen: (Int) -> Void
     var body: some View {
         DYGrid(items: model.items, hasMore: model.hasMore, loading: model.loading, error: model.error,
                onLoadMore: { Task { await model.loadMore() } }, onOpen: onOpen, showsPlayCount: showsPlayCount,
-               removeTitle: removeTitle, onRemove: onRemove, onRefresh: onRefresh, selection: selection)
+               removeTitle: removeTitle, onRemove: onRemove, onRefresh: onRefresh, selection: selection,
+               header: header, pinnedHeader: pinnedHeader)
     }
 }
 
@@ -3309,8 +3351,8 @@ struct DYAuthorScreen: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.top, 8)
-        .padding(.bottom, 12)
+        .padding(.top, 4)
+        .padding(.bottom, 10)
     }
 
     var body: some View {
@@ -3334,17 +3376,28 @@ struct DYAuthorScreen: View {
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("douyin.author.panel")
         .navigationBarBackButtonHidden()
-        .navigationTitle(edgeBackEnabled && compactTitle ? (user?.name ?? author.name) : "")
+        .navigationTitle("")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.hidden, for: .tabBar)
         .toolbar(.visible, for: .navigationBar)
-        .toolbarBackground(edgeBackEnabled && compactTitle ? .automatic : .hidden, for: .navigationBar)
+        .toolbarBackgroundVisibility(edgeBackEnabled ? .automatic : .hidden, for: .navigationBar)
         .toolbar {
             ToolbarItem(placement: .navigation) {
                 Button("返回", systemImage: "chevron.backward", action: close)
                     .accessibilityIdentifier("douyin.author.back")
             }
             .dyVerticalPreferred()
+            if edgeBackEnabled {
+                ToolbarItem(placement: .principal) {
+                    Text(user?.name ?? author.name)
+                        .font(.headline)
+                        .lineLimit(1)
+                        .opacity(compactTitle ? 1 : 0)
+                        .offset(y: compactTitle ? 0 : 4)
+                        .animation(.easeInOut(duration: 0.18), value: compactTitle)
+                        .accessibilityHidden(!compactTitle)
+                }
+            }
             ToolbarItem(placement: .primaryAction) { followButton }
                 .dyVerticalPreferred()
             if canBlock {
