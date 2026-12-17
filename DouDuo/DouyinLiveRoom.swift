@@ -3030,8 +3030,8 @@ private struct DYLiveRoomPage: View {
             .onChange(of: keyboardOverlap) { _, _ in wakeChrome() }
             .overlay(alignment: .topLeading) {
                 // 横屏按钮跟画面走：右边缘内缩（横屏时再让开刘海侧安全区），垂直居中。
-                // 不再顶进主播栏那一排，也不跟底部输入框/关闭按钮抢宽度。
-                if isCurrent, !model.clean, !chromeDimmed {
+                // 仅在进入直播间后显示，避免预览态为避开右侧栏悬在画面中右部挡住主体。
+                if isCurrent, model.entered, !model.clean, !chromeDimmed {
                     landscapeButton
                         .position(x: video.maxX - Self.landscapeButtonInset(geo, besideRail: avoidsRail && !model.entered),
                                   y: video.midY)
