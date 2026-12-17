@@ -23,6 +23,7 @@ final class DYLiveChat: NSObject, ObservableObject, WKNavigationDelegate, WKScri
     /// 已经截到网页的原始弹幕数据：之后不再读页面文字（避免同一条出现两遍）
     private var imActive = false
     private var imFirstAt: TimeInterval?
+    private var lastWebTerminate = Date.distantPast
     #if DEBUG
     private var imShapeLogged: [String: Int] = [:]
     #endif
@@ -542,6 +543,13 @@ final class DYLiveChat: NSObject, ObservableObject, WKNavigationDelegate, WKScri
                  decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void) {
         let s = action.request.url?.scheme?.lowercased() ?? ""
         decisionHandler(["http", "https", "about", "blob", "data"].contains(s) ? .allow : .cancel)
+    }
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        guard room != nil, Date().timeIntervalSince(lastWebTerminate) > 5 else { return }
+        lastWebTerminate = Date()
+        DYLiveModel.log("DDLIVECHAT process-terminated → refresh")
+        refresh()
     }
 
     private func poll() {

@@ -167,6 +167,7 @@ final class DouyinWebModel: NSObject, ObservableObject, WKNavigationDelegate, WK
     private var filledPhone = false
     private var filledCode = false
     private var observers: [NSKeyValueObservation] = []
+    private var lastWebTerminate = Date.distantPast
 
     func attach(_ wv: WKWebView) {
         web = wv
@@ -305,6 +306,13 @@ final class DouyinWebModel: NSObject, ObservableObject, WKNavigationDelegate, WK
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
         DDWebAppearance.synchronize(webView)
         (webView as? DouyinFitWebView)?.syncViewport()
+    }
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        DYLiveModel.log("DDWEB process-terminated host=\(webView.url?.host ?? "-")")
+        guard Date().timeIntervalSince(lastWebTerminate) > 5 else { return }
+        lastWebTerminate = Date()
+        webView.reload()
     }
 
 

@@ -4930,6 +4930,10 @@ struct DYForwardOfficialScreen: View {
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
         if (error as NSError).code != NSURLErrorCancelled { fail() }
     }
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        DYLiveModel.log("DDFORWARD process-terminated")
+        fail()
+    }
     private func fail() {
         DYLiveModel.log("DDFORWARD web-fail url=\(web?.url?.path ?? "-")")
         readyForSend = false; bridgeFailed = true; loading = false
