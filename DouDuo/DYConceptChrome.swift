@@ -58,6 +58,14 @@ enum DYConceptMetrics {
     static func savedWidth(hug: Bool, scale: CGFloat) -> CGFloat {
         width * (1 - scale) + (edge - effectiveEdge(hug: hug))
     }
+    /// 快捷倍速档位（与 DYVideoOptionsPanel、ShortVideoPlayer 保持一致）
+    static let playbackRates: [Double] = [0.75, 1.0, 1.25, 1.5, 2.0]
+    static func rateLabel(_ r: Double) -> String {
+        r == r.rounded() ? String(format: "%.0f×", r) : String(format: "%g×", r)
+    }
+    static func rateTitle(_ r: Double) -> String {
+        r == 1 ? "正常速度" : String(format: "%g 倍速", r)
+    }
     /// 简介文字、进度条给右侧这一列让出的宽度
     static var trailingReserve: CGFloat { width + edge + 8 }
 }
@@ -218,7 +226,12 @@ struct DYConceptNavCapsule: View {
     @AppStorage(DYConceptNavSlots.key) private var slotsRaw = DYConceptNavSlots.encode(DYConceptNavSlots.defaults)
     @AppStorage(DYConceptMetrics.railScaleKey) private var railScaleRaw = 1.0
     @AppStorage(DYConceptMetrics.railEdgeHugKey) private var railEdgeHug = false
+    @AppStorage("douyin_playback_rate_v1") private var playbackRate = 1.0
     private var slotIDs: [String] { DYConceptNavSlots.decode(slotsRaw) }
+    private var showsSpeedRow: Bool {
+        showsChannels && progressRing && !slotIDs.contains("douyin.concept.speed")
+            && moreItems.contains(where: { $0.id == "douyin.concept.speed" })
+    }
     private var railScale: CGFloat { showsChannels ? DYConceptMetrics.clampedScale(railScaleRaw) : 1 }
     private var railEdge: CGFloat { DYConceptMetrics.effectiveEdge(hug: showsChannels && railEdgeHug) }
 
@@ -269,7 +282,7 @@ struct DYConceptNavCapsule: View {
         if !used.contains("mine") {
             lifted.append(DYConceptMoreItem(id: "douyin.concept.mine", title: "我的", icon: mineEntry.icon, action: onMine))
         }
-        return lifted + moreItems.filter { !used.contains($0.id) }
+        return lifted + moreItems.filter { !used.contains($0.id) && !(showsSpeedRow && $0.id == "douyin.concept.speed") }
     }
 
     private var unreadText: String { unread > 99 ? "99+" : String(unread) }
@@ -343,6 +356,7 @@ struct DYConceptNavCapsule: View {
             LazyVGrid(columns: columns, spacing: 8) {
                 ForEach(panelItems) { item in moreTile(item) }
             }
+            if showsSpeedRow { speedRow }
         }
         .padding(14)
         .padding(.trailing, DYConceptMetrics.bubbleTail)
@@ -352,6 +366,39 @@ struct DYConceptNavCapsule: View {
         .environment(\.colorScheme, .dark)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("douyin.concept.morePanel")
+    }
+
+    /// 「更多」面板底部直接选倍速：一行 5 档，点一下直达目标倍速
+    private var speedRow: some View {
+        let accent = theme.accent.color(for: scheme)
+        return VStack(alignment: .leading, spacing: 6) {
+            Label("倍速", systemImage: "speedometer")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(theme.media.onMediaSecondary.color(for: scheme))
+                .padding(.leading, 4)
+            HStack(spacing: 5) {
+                ForEach(DYConceptMetrics.playbackRates, id: \.self) { r in
+                    let selected = abs(playbackRate - r) < 0.01
+                    Button {
+                        playbackRate = r
+                        DYActionHUD.show(DYConceptMetrics.rateTitle(r), icon: "speedometer")
+                    } label: {
+                        Text(DYConceptMetrics.rateLabel(r))
+                            .font(.caption.weight(selected ? .bold : .medium)).monospacedDigit()
+                            .foregroundStyle(selected ? accent : theme.media.onMedia.color(for: scheme).opacity(0.9))
+                            .lineLimit(1).minimumScaleFactor(0.75)
+                            .frame(maxWidth: .infinity, minHeight: 34)
+                            .background(Capsule().fill(selected ? accent.opacity(0.24) : Color.white.opacity(0.1)))
+                            .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(DYConceptMetrics.rateTitle(r))
+                    .accessibilityAddTraits(selected ? .isSelected : [])
+                    .accessibilityIdentifier("douyin.concept.speed.\(r)")
+                }
+            }
+        }
+        .padding(.top, 2)
     }
 
     private func moreTile(_ item: DYConceptMoreItem) -> some View {
@@ -440,13 +487,32 @@ struct DYConceptNavCapsule: View {
             .opacity(touch?.current == i ? 0 : 1)
             .frame(width: DYConceptMetrics.width, height: DYConceptMetrics.navItemHeight)
             .contentShape(Rectangle())
-        Button(action: e.action) { glyph }
+        if e.id == "douyin.concept.speed" {
+            Menu {
+                Picker("倍速", selection: Binding(
+                    get: { playbackRate },
+                    set: { r in
+                        playbackRate = r
+                        DYActionHUD.show(DYConceptMetrics.rateTitle(r), icon: "speedometer")
+                    })) {
+                    ForEach(DYConceptMetrics.playbackRates, id: \.self) { r in
+                        Text(DYConceptMetrics.rateTitle(r)).tag(r)
+                    }
+                }
+            } label: { glyph }
+            .menuStyle(.button)
             .buttonStyle(.plain)
             .accessibilityLabel(e.title)
-            .accessibilityIdentifier(e.id == "messages" ? "douyin.tab.messages" : e.id == "more" ? "douyin.more"
-                                     : e.id.contains(".") ? "nav.\(e.id)" : "douyin.concept.\(e.id)")
-            .accessibilityValue(e.id == "more" ? (moreOpen ? "已展开" : "") : "")
-            .accessibilityValue(e.id == "messages" && unread > 0 ? "\(unread) 条未读" : e.selected ? "已选择" : "")
+            .accessibilityIdentifier("nav.\(e.id)")
+        } else {
+            Button(action: e.action) { glyph }
+                .buttonStyle(.plain)
+                .accessibilityLabel(e.title)
+                .accessibilityIdentifier(e.id == "messages" ? "douyin.tab.messages" : e.id == "more" ? "douyin.more"
+                                         : e.id.contains(".") ? "nav.\(e.id)" : "douyin.concept.\(e.id)")
+                .accessibilityValue(e.id == "more" ? (moreOpen ? "已展开" : "") : "")
+                .accessibilityValue(e.id == "messages" && unread > 0 ? "\(unread) 条未读" : e.selected ? "已选择" : "")
+        }
     }
 
     /// 放大镜：指下那一格的图标放大显示在一颗玻璃圆里，左边跟一块文字
@@ -511,6 +577,43 @@ struct DYSpeechBubble: Shape {
                  startAngle: .degrees(180), endAngle: .degrees(270), clockwise: false)
         p.closeSubpath()
         return p
+    }
+}
+
+/// 轻量圆形倍速选单按钮（概念模式横屏 & 独立视频页使用）：点一下直接从 0.75×～2× 选档，无需逐档循环
+struct DYConceptSpeedButton: View {
+    let tint: Color
+    @AppStorage("douyin_playback_rate_v1") private var playbackRate = 1.0
+    @Environment(\.appTheme) private var theme
+    @Environment(\.colorScheme) private var scheme
+
+    private var isCustomRate: Bool { abs(playbackRate - 1.0) >= 0.01 }
+
+    var body: some View {
+        Menu {
+            Picker("倍速", selection: Binding(
+                get: { playbackRate },
+                set: { r in
+                    playbackRate = r
+                    DYActionHUD.show(DYConceptMetrics.rateTitle(r), icon: "speedometer")
+                })) {
+                ForEach(DYConceptMetrics.playbackRates, id: \.self) { r in
+                    Text(DYConceptMetrics.rateTitle(r)).tag(r)
+                }
+            }
+        } label: {
+            Text(DYConceptMetrics.rateLabel(playbackRate))
+                .font(.system(size: 13, weight: .bold, design: .rounded)).monospacedDigit()
+                .foregroundStyle(isCustomRate ? theme.accent.color(for: scheme) : tint)
+                .lineLimit(1).minimumScaleFactor(0.75)
+                .frame(width: DYRailCapsule.width, height: DYRailCapsule.width)
+                .contentShape(Circle())
+                .ddMediaGlassCircle()
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .accessibilityLabel("倍速 \(DYConceptMetrics.rateLabel(playbackRate))")
+        .accessibilityIdentifier("douyin.concept.speedButton")
     }
 }
 

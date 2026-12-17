@@ -3033,20 +3033,18 @@ struct DYUpstreamFeedScreen: DYRecommendFeedHost {
     @ViewBuilder
     private var conceptNavDock: some View {
         if hidesConceptNavForLandscape {
-            // 横屏收起了导航胶囊；锁着横屏时常驻一颗解锁按钮（播放中也在），不然转不回竖屏、也点不到「更多」
-            if conceptOrientation == DYOrientationLock.landscape.rawValue {
-                Button { DYOrientationLock.set(.auto) } label: {
-                    Image(systemName: "lock.rotation")
-                        .font(.system(size: 17, weight: .semibold, design: .rounded))
-                        .foregroundStyle(theme.media.onMedia.color(for: scheme))
-                        .frame(width: DYRailCapsule.width, height: DYRailCapsule.width)
-                        .contentShape(Circle())
-                        .ddMediaGlassCircle()
+            if conceptOrientation == DYOrientationLock.landscape.rawValue || showsLandscapeSpeed {
+                HStack(spacing: 8) {
+                    if conceptOrientation == DYOrientationLock.landscape.rawValue {
+                        Button { DYOrientationLock.set(.auto) } label: { landscapeUnlockLabel }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("解除横屏锁定")
+                            .accessibilityIdentifier("douyin.orientation.unlock")
+                    }
+                    if showsLandscapeSpeed { conceptLandscapeSpeedButton }
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("解除横屏锁定")
-                .accessibilityIdentifier("douyin.orientation.unlock")
-                .padding(.trailing, 12).padding(.bottom, 12)
+                .padding(.trailing, showsLandscapeSpeed ? DYConceptMetrics.effectiveEdge(hug: conceptRailEdgeHug) : 12)
+                .padding(.bottom, 12)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
                 .ignoresSafeArea(.container, edges: [.bottom, .trailing])
             }
@@ -3070,6 +3068,27 @@ struct DYUpstreamFeedScreen: DYRecommendFeedHost {
     /// 外屏、内屏分别由设置开关决定（默认只对齐内屏）
     private var alignsConceptToStatusColumn: Bool {
         !conceptRailEdgeHug && DYDuoMetrics.isDuoHardware && (hingeClosed ? alignOuter : alignInner)
+    }
+
+    private var showsLandscapeSpeed: Bool {
+        !currentIsLiveCard && (!DYImmersiveState.shared.on || DYPlaybackVisibility.shared.paused)
+    }
+
+    private var landscapeUnlockLabel: some View {
+        Image(systemName: "lock.rotation")
+            .font(.system(size: 17, weight: .semibold, design: .rounded))
+            .foregroundStyle(theme.media.onMedia.color(for: scheme))
+            .frame(width: DYRailCapsule.width, height: DYRailCapsule.width)
+            .contentShape(Circle())
+            .ddMediaGlassCircle()
+    }
+
+    private var conceptLandscapeSpeedButton: some View {
+        let scale = DYConceptMetrics.clampedScale(conceptRailScale)
+        let d = DYRailCapsule.width * scale
+        return DYConceptSpeedButton(tint: theme.media.onMedia.color(for: scheme))
+            .scaleEffect(scale, anchor: .bottomTrailing)
+            .frame(width: d, height: d, alignment: .bottomTrailing)
     }
 
     /// 概念简洁：信息 / 我的页右下角也是这根导航胶囊。点推荐 / 直播关掉信息页回首页对应频道；信息 / 我的原地切换
@@ -5238,16 +5257,28 @@ struct DYUpstreamVideoPage: View {
     private func conceptStandaloneRail(_ fg: Color) -> some View {
         GeometryReader { screen in
             let h = screen.size.height
-            let layout = DYConceptRailLayout.forScreen(height: h, avatar: false)
+            let compactV = vSize == .compact
+            let showsSpeed = item.images.isEmpty
+            let extra = (onBack == nil ? 0 : 54) + (showsSpeed ? 54 : 0)
+            let layout = compactV ? DYConceptRailLayout.fitting(max(120, h - CGFloat(extra) - 24), avatar: false)
+                                  : DYConceptRailLayout.forScreen(height: h, avatar: false)
             let scale = DYConceptMetrics.clampedScale(conceptRailScale)
             VStack(spacing: theme.media.actionGroupSpacing) {
                 if let onBack { backButton(fg, onBack).themeShadow(.mediaLabel) }
                 conceptColumn(fg)
+                if showsSpeed {
+                    DYConceptSpeedButton(tint: fg)
+                        .opacity(chromeHidden ? 0 : 1)
+                        .allowsHitTesting(!chromeHidden)
+                        .accessibilityHidden(chromeHidden)
+                        .themeShadow(.mediaLabel)
+                }
             }
             .environment(\.dyConceptRailLayout, layout)
             .scaleEffect(scale, anchor: .trailing)
             .padding(.trailing, DYConceptMetrics.railTrailingPadding(hug: conceptRailEdgeHug, scale: scale))
-            .padding(.bottom, DYConceptMetrics.centeredRailBottom(screenHeight: h, railHeight: layout.height))
+            .padding(.bottom, compactV ? max(12, (h - layout.height - CGFloat(extra)) / 2)
+                                       : max(12, DYConceptMetrics.centeredRailBottom(screenHeight: h, railHeight: layout.height) - (showsSpeed ? 54 : 0)))
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
             .animation(.easeOut(duration: 0.2), value: layout)
         }

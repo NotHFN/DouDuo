@@ -1130,16 +1130,18 @@ struct PlayerPage: View {
         }
     }
 
-    /// 倍速按钮：在 0.75 / 1 / 1.25 / 1.5 / 2 之间循环，只作用当前这条
-    private func cycleRate() {
-        let rates = Self.cycleRates
-        let now = effectiveRate
-        let idx = rates.firstIndex { abs($0 - now) < 0.01 }
-        rateOverride = rates[((idx ?? rates.firstIndex(of: 1.0) ?? 0) + 1) % rates.count]
-    }
-
+    /// 倍速按钮：点击直接从 0.75 / 1 / 1.25 / 1.5 / 2 选档，只作用当前这条
     private var speedButton: some View {
-        Button(action: cycleRate) {
+        let now = effectiveRate
+        return Menu {
+            Picker("倍速", selection: Binding(
+                get: { now },
+                set: { rateOverride = $0 })) {
+                ForEach(Self.cycleRates, id: \.self) { r in
+                    Text(DYConceptMetrics.rateTitle(r)).tag(r)
+                }
+            }
+        } label: {
             Label(rateText(effectiveRate), systemImage: "speedometer")
                 .font(.caption.weight(.bold)).monospacedDigit()
                 .foregroundStyle(.white)
@@ -1148,6 +1150,7 @@ struct PlayerPage: View {
                 .background(.black.opacity(0.45), in: .capsule)
                 .contentShape(Rectangle())
         }
+        .menuStyle(.button)
         .buttonStyle(.plain)
         .accessibilityLabel("倍速 " + rateText(effectiveRate))
         .accessibilityIdentifier("douyin.speedButton")
