@@ -160,6 +160,7 @@ struct DYCommentStage<Feed: View, Author: View>: View {
                                          sheetVideoFrame: DYInlineCommentPlacement.sheetVideoFrame(
                                             geo, aweme: aweme,
                                             sheetShown: !showSearch && showComments && placement == nil && !layout.sideBySide && !layout.resident),
+                                         hidesStatusBar: hidesCommentStatus,
                                          onClose: { showComments = false }))
         .dyBottomSheet(isPresented: Binding(
             get: { !showSearch && showComments && placement == nil && !layout.sideBySide && !layout.resident },

@@ -481,10 +481,17 @@ enum DYBottomSheetKind {
 struct DYSheetDragActions {
     let update: (CGFloat) -> Void
     let finish: (Bool) -> Void
+    var finishVertical: ((_ down: Bool, _ up: Bool, _ translation: CGFloat, _ predicted: CGFloat) -> Void)? = nil
+}
+
+struct DYSheetExpandActions {
+    let isExpanded: Bool
+    let toggle: () -> Void
 }
 
 extension EnvironmentValues {
     @Entry var dySheetDrag: DYSheetDragActions? = nil
+    @Entry var dySheetExpand: DYSheetExpandActions? = nil
 }
 
 /// Shared dismissal arbitration. A vertical scroll that began below the top
@@ -493,6 +500,7 @@ struct DYPanelDismissGesture: ViewModifier {
     @Environment(\.dySheetDrag) private var sheetDrag
     var isAtTop = true
     var allowsSwipeRight = false
+    var allowsExpand = false
     var onClose: (() -> Void)?
     @State private var direction: Axis?
     @State private var startedAtTop = false
@@ -505,9 +513,14 @@ struct DYPanelDismissGesture: ViewModifier {
                     startedAtTop = isAtTop
                     direction = abs(value.translation.width) > abs(value.translation.height) ? .horizontal : .vertical
                 }
-                if direction == .vertical, startedAtTop,
-                   value.translation.height > abs(value.translation.width) {
-                    sheetDrag?.update(value.translation.height)
+                if direction == .vertical, startedAtTop {
+                    let dy = value.translation.height
+                    let adx = abs(value.translation.width)
+                    if dy > adx || (allowsExpand && -dy > adx) {
+                        sheetDrag?.update(dy)
+                    } else if dy < 0, !allowsExpand {
+                        sheetDrag?.update(0)
+                    }
                 }
             }
             .onEnded { value in
@@ -516,9 +529,21 @@ struct DYPanelDismissGesture: ViewModifier {
                 let dx = value.translation.width, dy = value.translation.height
                 let right = allowsSwipeRight && direction == .horizontal && dx > abs(dy) * 1.2 &&
                     (dx > 70 || (dx > 25 && value.predictedEndTranslation.width > 160))
+                if right { onClose(); return }
+                let predicted = value.predictedEndTranslation.height
                 let down = direction == .vertical && startedAtTop && dy > abs(dx) * 1.2 &&
-                    (dy > 70 || (dy > 20 && value.predictedEndTranslation.height > 150))
-                if right || down { onClose() }
+                    (dy > 70 || (dy > 20 && predicted > 150))
+                if let finishVertical = sheetDrag?.finishVertical {
+                    if direction == .vertical, startedAtTop {
+                        let up = allowsExpand && -dy > abs(dx) * 1.2 &&
+                            (-dy > 55 || (-dy > 16 && -predicted > 130))
+                        finishVertical(down, up, dy, predicted)
+                    } else {
+                        sheetDrag?.finish(false)
+                    }
+                    return
+                }
+                if down { onClose() }
                 else { sheetDrag?.finish(false) }
             }, including: onClose == nil ? .none : .all)
     }
@@ -530,6 +555,9 @@ struct DYInlineCommentPlacement {
     let panelHeight: CGFloat
     let panelTop: CGFloat
     let panelWidth: CGFloat
+    let expandedHeight: CGFloat
+    let expandedTop: CGFloat
+    let topSafeInset: CGFloat
 
     static func applies(to aweme: DYAweme?, enabled: Bool) -> Bool {
         guard enabled, let aweme,
@@ -560,6 +588,10 @@ struct DYInlineCommentPlacement {
         panelTop = split - bounds.minY
         panelHeight = max(0, bottom - split)
         panelWidth = bounds.width
+        let topExtension = max(0, geo.safeAreaInsets.top)
+        expandedTop = -topExtension
+        expandedHeight = max(panelHeight, panelTop + panelHeight + topExtension)
+        topSafeInset = max(geo.safeAreaInsets.top, DYDuoMetrics.windowSafeTop)
     }
 }
 
@@ -596,6 +628,7 @@ struct DYInlineCommentOverlay: ViewModifier {
     var focus: DYCommentFocus? = nil
     /// 评论走底部面板时，视频该落的位置（见 sheetVideoFrame）
     var sheetVideoFrame: CGRect? = nil
+    var hidesStatusBar = false
     let onClose: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -614,12 +647,15 @@ struct DYInlineCommentOverlay: ViewModifier {
                             .onTapGesture(perform: onClose)
                             .accessibilityHidden(true)
                         DYEdgePanelSurface(width: placement.panelWidth, height: placement.panelHeight,
+                                           expandedHeight: placement.expandedHeight,
+                                           topSafeInset: hidesStatusBar ? 0 : placement.topSafeInset,
                                            onClose: onClose) {
                             DYCommentPanel(bridge: bridge, aweme: aweme, onClose: onClose, focus: focus)
                                 .id(aweme.id)
                         }
-                        .offset(y: placement.panelTop)
-                        .transition(reduceMotion ? .identity : .offset(y: placement.panelHeight))
+                        .frame(width: placement.panelWidth, height: placement.expandedHeight, alignment: .bottom)
+                        .offset(y: placement.expandedTop)
+                        .transition(reduceMotion ? .identity : .offset(y: placement.expandedHeight))
                         .accessibilityAddTraits(.isModal)
                     }
                 }
@@ -671,7 +707,7 @@ private struct DYBottomSheetPresenter<Panel: View>: ViewModifier {
 
     func body(content: Content) -> some View {
         content.fullScreenCover(isPresented: $isPresented) {
-            DYEdgeBottomPanel(kind: kind, panel: panel)
+            DYEdgeBottomPanel(kind: kind, hidesStatusBar: hidesStatusBar, panel: panel)
                 .presentationBackground(.clear)
                 .dyCommentStatusVisibility(hidden: hidesStatusBar)
         }
@@ -689,15 +725,20 @@ private struct DYEdgeBottomPanel<Panel: View>: View {
     @Environment(\.dismiss) private var dismiss
     @State private var contentHeight: CGFloat?
     let kind: DYBottomSheetKind
+    var hidesStatusBar = false
     @ViewBuilder var panel: () -> Panel
 
     var body: some View {
+        let windowTop = hidesStatusBar ? 0 : DYDuoMetrics.windowSafeTop
         GeometryReader { geo in
             let panelHeight: CGFloat = switch kind {
             case .comments: min(geo.size.height, (geo.size.height + geo.safeAreaInsets.bottom) * 0.62)
             case .options: min(geo.size.height * 0.78, contentHeight ?? 320)
             case .share: min(geo.size.height, contentHeight ?? DDTheme.shareSheetHeight)
             }
+            let expandedHeight: CGFloat? = kind == .comments ? geo.size.height : nil
+            let topSafeInset: CGFloat = kind == .comments && !hidesStatusBar
+                ? max(geo.safeAreaInsets.top, windowTop) : 0
             let halfWidth = kind != .comments && geo.size.width >= DYDuoMetrics.legacyWideMin
             let panelWidth = halfWidth ? geo.size.width / 2 : geo.size.width
             // 宽屏下半屏宽面板水平居中，随横竖屏切换重新计算。
@@ -706,7 +747,9 @@ private struct DYEdgeBottomPanel<Panel: View>: View {
                     .contentShape(Rectangle())
                     .onTapGesture { dismiss() }
                     .accessibilityHidden(true)
-                DYEdgePanelSurface(width: panelWidth, height: panelHeight, onClose: { dismiss() }) {
+                DYEdgePanelSurface(width: panelWidth, height: panelHeight,
+                                   expandedHeight: expandedHeight, topSafeInset: topSafeInset,
+                                   onClose: { dismiss() }) {
                     panel()
                         .onPreferenceChange(DYBottomPanelContentHeightKey.self) { height in
                             if height > 0 { contentHeight = height }
@@ -722,28 +765,73 @@ private struct DYEdgeBottomPanel<Panel: View>: View {
 
 private struct DYEdgePanelSurface<Panel: View>: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var dragOffset: CGFloat = 0
+    @State private var rawDrag: CGFloat = 0
+    @State private var isExpanded = false
     let width: CGFloat
     let height: CGFloat
+    var expandedHeight: CGFloat? = nil
+    var topSafeInset: CGFloat = 0
     let onClose: () -> Void
     @ViewBuilder var panel: () -> Panel
 
     var body: some View {
+        let maxHeight = expandedHeight.map { max(height, $0) } ?? height
+        let span = maxHeight - height
+        let canExpand = expandedHeight != nil && span > 40
+        let activeExpanded = canExpand && isExpanded
+        let baseHeight = activeExpanded ? maxHeight : height
+        let proposed = baseHeight - rawDrag
+        let currentHeight = canExpand ? min(maxHeight, max(height, proposed)) : height
+        let dragOffset = canExpand ? min(height, max(0, height - proposed)) : min(height, max(0, rawDrag))
+        let expandProgress: CGFloat = canExpand ? (currentHeight - height) / span : 0
+        let cornerRadius = DDTheme.sheetCornerRadius * (1 - expandProgress)
+        let currentTopInset = topSafeInset * expandProgress
+        let snapAnimation: Animation? = reduceMotion ? nil : .snappy(duration: 0.26)
         let shape = UnevenRoundedRectangle(
-            topLeadingRadius: DDTheme.sheetCornerRadius,
+            topLeadingRadius: cornerRadius,
             bottomLeadingRadius: 0,
             bottomTrailingRadius: 0,
-            topTrailingRadius: DDTheme.sheetCornerRadius)
+            topTrailingRadius: cornerRadius)
         VStack(spacing: 0) {
             panel()
+                .padding(.top, currentTopInset)
+                .environment(\.dySheetExpand, canExpand ? DYSheetExpandActions(isExpanded: activeExpanded) {
+                    withAnimation(snapAnimation) {
+                        isExpanded.toggle()
+                        rawDrag = 0
+                    }
+                } : nil)
                 .environment(\.dySheetDrag, DYSheetDragActions(update: { offset in
-                    dragOffset = min(height, max(0, offset))
+                    if rawDrag != offset { rawDrag = offset }
                 }, finish: { shouldClose in
                     if shouldClose { onClose() }
-                    else { withAnimation(reduceMotion ? nil : .snappy(duration: 0.22)) { dragOffset = 0 } }
+                    else { withAnimation(reduceMotion ? nil : .snappy(duration: 0.22)) { rawDrag = 0 } }
+                }, finishVertical: { down, up, translation, _ in
+                    if activeExpanded {
+                        if translation > span + 140 {
+                            onClose()
+                        } else if down {
+                            withAnimation(snapAnimation) {
+                                isExpanded = false
+                                rawDrag = 0
+                            }
+                        } else {
+                            withAnimation(snapAnimation) { rawDrag = 0 }
+                        }
+                    } else if down {
+                        onClose()
+                    } else if canExpand && up {
+                        withAnimation(snapAnimation) {
+                            isExpanded = true
+                            rawDrag = 0
+                        }
+                    } else {
+                        withAnimation(reduceMotion ? nil : .snappy(duration: 0.22)) { rawDrag = 0 }
+                    }
                 }))
         }
-        .frame(width: width, height: height, alignment: .top)
+        .frame(width: width, height: currentHeight, alignment: .top)
+        .background(Color.ddBackground.opacity(expandProgress))
         .dyPanelGlass(in: shape)
         .clipShape(shape)
         .offset(y: dragOffset)
@@ -961,6 +1049,7 @@ struct DYCommentPlayerLayout<Video: View>: View {
                                              sheetVideoFrame: DYInlineCommentPlacement.sheetVideoFrame(
                                                 geo, aweme: commentItem,
                                                 sheetShown: showsComments && placement == nil && !layout.sideBySide && !layout.resident),
+                                             hidesStatusBar: hidesCommentStatus,
                                              onClose: { showComments = false }))
             .dyBottomSheet(isPresented: Binding(
                 get: { showsComments && placement == nil && !layout.sideBySide && !layout.resident },

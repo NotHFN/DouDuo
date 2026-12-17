@@ -153,6 +153,7 @@ struct DYVideoCaptionHeader: View {
     @Environment(\.appTheme) private var theme
     @Environment(\.colorScheme) private var scheme
     @Environment(\.dySearchHashtag) private var searchHashtag
+    @Environment(\.dySheetExpand) private var sheetExpand
     @ScaledMetric(relativeTo: .subheadline) private var pointSize = DYCaptionText.basePointSize
     @State private var following = false
     @State private var followError: String?
@@ -162,6 +163,23 @@ struct DYVideoCaptionHeader: View {
         return author.secUid.flatMap { bridge.authorFollowStates[$0] }
             ?? author.uid.flatMap { bridge.authorFollowStates[$0] }
             ?? ((author.follow ?? 0) > 0)
+    }
+
+    @ViewBuilder
+    private var expandButton: some View {
+        if let sheetExpand {
+            Button(action: sheetExpand.toggle) {
+                Image(systemName: sheetExpand.isExpanded
+                      ? "arrow.down.right.and.arrow.up.left"
+                      : "arrow.up.left.and.arrow.down.right")
+                    .font(.subheadline.weight(.semibold))
+                    .frame(width: 40, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(sheetExpand.isExpanded ? "退出全屏" : "全屏显示")
+            .accessibilityIdentifier("douyin.comments.expand")
+        }
     }
 
     @ViewBuilder
@@ -229,7 +247,12 @@ struct DYVideoCaptionHeader: View {
                     followButton
                 }
                 Spacer(minLength: 0)
-                if !closeAtLeading { closeButton }
+                if !closeAtLeading {
+                    HStack(spacing: 0) {
+                        expandButton
+                        closeButton
+                    }
+                }
             }
             .padding(.trailing, authorTrailingInset)
             if let followError {

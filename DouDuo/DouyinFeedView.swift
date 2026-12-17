@@ -6094,6 +6094,7 @@ struct DYCommentPanel: View {
     @State private var diggShown: [String: Int] = [:]
     @Environment(\.dyOpenSearch) private var openSearch
     @Environment(\.dyOpenCommentAuthor) private var openCommentAuthor
+    @Environment(\.dySheetExpand) private var sheetExpand
     @State private var listAtTop = true
     @State private var bottomSafeArea = DYDuoMetrics.windowBottomInset
     /// 评论区位置记忆：当前屏幕最上面那条一级评论（关掉再开时滚回这里）
@@ -6144,6 +6145,23 @@ struct DYCommentPanel: View {
     }
 
     @ViewBuilder
+    private var expandButton: some View {
+        if !showsCaption, let sheetExpand {
+            Button(action: sheetExpand.toggle) {
+                Image(systemName: sheetExpand.isExpanded
+                      ? "arrow.down.right.and.arrow.up.left"
+                      : "arrow.up.left.and.arrow.down.right")
+                    .font(.subheadline.weight(.semibold))
+                    .frame(width: 40, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(sheetExpand.isExpanded ? "退出全屏" : "全屏显示")
+            .accessibilityIdentifier("douyin.comments.expand")
+        }
+    }
+
+    @ViewBuilder
     private var closeButton: some View {
         if !showsCaption, let onClose {
             Button(action: onClose) {
@@ -6178,7 +6196,10 @@ struct DYCommentPanel: View {
                 } else {
                     ZStack(alignment: .trailing) {
                         commentTitle.frame(maxWidth: .infinity)
-                        closeButton
+                        HStack(spacing: 0) {
+                            expandButton
+                            closeButton
+                        }
                     }
                     .frame(minHeight: showsCaption ? 30 : 44)
                 }
@@ -6190,6 +6211,7 @@ struct DYCommentPanel: View {
         .foregroundStyle(.themeTextPrimary)
         .contentShape(Rectangle())
         .modifier(DYPanelDismissGesture(allowsSwipeRight: true,
+                                        allowsExpand: !showsCaption,
                                         onClose: horizontalStatus && !showsCaption ? nil : onClose))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("douyin.comments.header")
@@ -6207,10 +6229,21 @@ struct DYCommentPanel: View {
 
     private var upstreamBody: some View {
         VStack(spacing: 0) {
-            HStack {
+            HStack(spacing: 12) {
                 Text(total > 0 ? "\(DYFormat.count(total)) 条评论" : "评论").font(.subheadline.weight(.semibold))
                     .accessibilityIdentifier("douyin.comments.title")
                 Spacer()
+                if let sheetExpand {
+                    Button(action: sheetExpand.toggle) {
+                        Image(systemName: sheetExpand.isExpanded
+                              ? "arrow.down.right.and.arrow.up.left"
+                              : "arrow.up.left.and.arrow.down.right")
+                            .font(.subheadline.weight(.semibold))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(sheetExpand.isExpanded ? "退出全屏" : "全屏显示")
+                    .accessibilityIdentifier("douyin.comments.expand")
+                }
                 if let onClose {
                     Button(action: onClose) { Image(systemName: "xmark").font(.subheadline.weight(.semibold)) }
                         .buttonStyle(.plain)
@@ -6222,6 +6255,8 @@ struct DYCommentPanel: View {
             // 横屏（侧栏）时关闭键离右缘太近，会和视频时间显示挤在一起，整体左移让位；
             // 外层已按系统竖栏缩窄过面板时不再重复让位
             .padding(.trailing, hSize == .regular && !trailingCleared ? 88 : 0)
+            .contentShape(Rectangle())
+            .modifier(DYPanelDismissGesture(allowsSwipeRight: true, allowsExpand: true, onClose: onClose))
             Divider()
             ScrollViewReader { proxy in
             ScrollView {
@@ -6250,6 +6285,8 @@ struct DYCommentPanel: View {
                 .scrollTargetLayout()   // 评论位置记忆要知道哪条在屏幕最上面
                 .padding(16)
             }
+            .modifier(DYScrollTopObserver(atTop: $listAtTop))
+            .modifier(DYPanelDismissGesture(isAtTop: listAtTop, allowsSwipeRight: true, onClose: onClose))
             .accessibilityIdentifier("douyin.comments.list")
             .modifier(DYCommentTopTracker(ids: items.map(\.id), top: $topVisibleID, paused: restoringScroll))
             .onChange(of: pendingRestoreID) { _, id in restoreUpstreamCommentPosition(proxy, to: id) }
@@ -6267,7 +6304,7 @@ struct DYCommentPanel: View {
         .accessibilityIdentifier("douyin.comments.panel")
         .padding(.trailing, fillsPane ? trailingInset : 0)
         .background {
-            if fillsPane { Color.ddBackground } else { GlassBackground() }
+            if fillsPane || sheetExpand?.isExpanded == true { Color.ddBackground } else { GlassBackground() }
         }
         .modifier(DYRailReservedNudge(disabled: fillsPane))
         .onDisappear { saveCommentPosition() }
