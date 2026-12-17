@@ -136,7 +136,7 @@ final class DYDanmakuEngineView: UIView {
     }
 
     /// 没有在飞的、也没有待出场的弹幕时不跑逐帧刷新（否则 120 帧空转。真机：弹幕刷新占主线程约 1 成）
-    private var hasWork: Bool { !flying.isEmpty || cursor < queue.count }
+    private var hasWork: Bool { !flying.isEmpty || (lanes > 0 && cursor < queue.count) }
 
     /// 新到的弹幕并入队列；已经在飞的不受影响，过去时间点的不倒着补（跟抖音一样）
     private func merge(_ items: [DYDanmaku]) {
@@ -192,6 +192,15 @@ final class DYDanmakuEngineView: UIView {
     override func didMoveToWindow() {
         super.didMoveToWindow()
         if window == nil { stop() } else if clock.playing && hasWork { start() }
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        if clip.frame.width != bounds.width {
+            CATransaction.begin(); CATransaction.setDisableActions(true)
+            clip.frame.size.width = bounds.width
+            CATransaction.commit()
+        }
     }
 
     private func start() {
@@ -268,7 +277,7 @@ final class DYDanmakuEngineView: UIView {
         CATransaction.commit()
         // 屏上没有在飞的：队列排完就停；下一条还早（>0.4s）就停掉、到点前再起（不在等待期间 120 帧空转）
         if flying.isEmpty {
-            if cursor >= queue.count { stop() }
+            if lanes <= 0 || cursor >= queue.count { stop() }
             else {
                 let wait = (queue[cursor].offset - t) / max(clock.rate, 0.1)
                 if wait > 0.4 { stop(); scheduleWake(after: wait - 0.15) }
@@ -278,7 +287,7 @@ final class DYDanmakuEngineView: UIView {
 
     /// 让到点的弹幕出场：找右侧空出来、而且不会被追尾的轨道
     private func spawn(upTo t: Double, screen: CGFloat) {
-        guard lanes > 0 else { cursor = queue.count; return }
+        guard lanes > 0 else { return }
         spawnedAt.removeAll { t - $0 > 1 }
         while cursor < queue.count, queue[cursor].offset <= t {
             let d = queue[cursor]

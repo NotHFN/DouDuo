@@ -267,40 +267,126 @@ extension DouyinBridge {
                                args: ["id": id, "from": String(startMs), "to": String(endMs), "dur": String(durationMs)],
                                attempts: 1)
         let r = try JSONDecoder().decode(DYDanmakuPage.self, from: d)
+        guard r.status == 200 else { throw DYError.bad("弹幕 HTTP \(r.status)") }
         return r.items.sorted { $0.offset < $1.offset }
     }
 
-    /// 弹幕分窗拉取：接口单次请求只返回约 30 秒（实测传更长会被截断）。
-    /// 所以按 30 秒一窗、并根据「上一次实际返回的最后一条时间」继续，保证时间轴连续覆盖，
-    /// 不会出现「每 60 秒只补前 30 秒」那种一段一段的空档。
+    /// 弹幕分窗按需拉取：接口单次请求只返回约 30 秒（实测传更长会被截断）。
+    /// 按播放进度提前约 90 秒缓冲，避免长视频开播瞬间连发几十次请求触发限流，
+    /// 也不再用固定 40 轮上限截断；支持快进/回退后补拉未覆盖区间，并在短暂异常时退避重试。
     func danmakuStream(_ id: String, durationMs: Int) -> AsyncStream<[DYDanmaku]> {
         AsyncStream { continuation in
-            let task = Task {
-                let total = max(durationMs, 15_000)
+            let task = Task { @MainActor in
                 let windowMs = 30_000
+                let leadMs = 90_000
                 var seen = Set<String>()
-                var startMs = 0
+                var covered: [Range<Int>] = []
                 var rounds = 0
-                while startMs < total, rounds < 40 {
+                var consecutiveFailures = 0
+
+                func playheadMs() -> Int {
+                    guard DDNowPlaying.id == id, DDNowPlaying.time.isFinite, DDNowPlaying.time > 0 else { return 0 }
+                    return Int(DDNowPlaying.time * 1000)
+                }
+
+                func markCovered(_ range: Range<Int>) {
+                    guard range.lowerBound < range.upperBound else { return }
+                    covered.append(range)
+                    covered.sort { $0.lowerBound < $1.lowerBound }
+                    var merged: [Range<Int>] = []
+                    for r in covered {
+                        if let last = merged.last, r.lowerBound <= last.upperBound {
+                            merged[merged.count - 1] = last.lowerBound..<max(last.upperBound, r.upperBound)
+                        } else {
+                            merged.append(r)
+                        }
+                    }
+                    covered = merged
+                }
+
+                func nextUncovered(from ms: Int, limit: Int) -> Int {
+                    var cur = max(0, ms)
+                    for r in covered where cur < limit {
+                        if r.upperBound <= cur { continue }
+                        if r.lowerBound > cur { break }
+                        cur = r.upperBound
+                    }
+                    return min(cur, limit)
+                }
+
+                while !Task.isCancelled {
+                    let playMs = playheadMs()
+                    let total = durationMs > 0 ? max(durationMs, 15_000) : max(((playMs + leadMs) / windowMs + 1) * windowMs, windowMs)
+                    let maxRounds = max(80, total / 3_000 + 40)
+                    if rounds >= maxRounds { break }
+                    if durationMs > 0, nextUncovered(from: 0, limit: total) >= total { break }
+
+                    let anchor = max(0, playMs - 1_000)
+                    let horizon = min(total, max(60_000, playMs + leadMs))
+                    let startMs = nextUncovered(from: anchor, limit: total)
+                    if startMs >= horizon {
+                        try? await Task.sleep(nanoseconds: 1_500_000_000)
+                        continue
+                    }
+
+                    let nextBound = covered.first { $0.lowerBound > startMs }?.lowerBound ?? total
+                    let endMs = min(startMs + windowMs, nextBound)
+                    guard endMs > startMs else {
+                        try? await Task.sleep(nanoseconds: 1_500_000_000)
+                        continue
+                    }
+
+                    let backoffs: [UInt64] = [2_000_000_000, 5_000_000_000]
+                    var fetched: [DYDanmaku]?
+                    for attempt in 0...backoffs.count {
+                        if Task.isCancelled { break }
+                        do {
+                            fetched = try await self.danmakuWindow(id, startMs: startMs, endMs: endMs, durationMs: total)
+                            break
+                        } catch {
+                            guard attempt < backoffs.count else { break }
+                            try? await Task.sleep(nanoseconds: backoffs[attempt])
+                            if abs(playheadMs() - playMs) > 20_000 { break }
+                        }
+                    }
+
                     if Task.isCancelled { break }
-                    let endMs = min(startMs + windowMs, total)
-                    do {
-                        let chunk = try await self.danmakuWindow(id, startMs: startMs, endMs: endMs, durationMs: total)
+                    if let chunk = fetched {
+                        consecutiveFailures = 0
                         let fresh = chunk.filter { seen.insert($0.id).inserted }
                         if !fresh.isEmpty { continuation.yield(fresh) }
+                        let advanceTo: Int
                         if chunk.isEmpty {
-                            startMs = endMs                                  // 整段没弹幕，直接跳到下一段
+                            advanceTo = endMs
                         } else {
                             let maxMs = Int((chunk.map(\.offset).max() ?? 0) * 1000)
                             // 从实际覆盖到的地方继续；至少前进 5 秒，避免原地打转
-                            startMs = max(startMs + 5_000, min(endMs, maxMs + 500))
+                            advanceTo = min(endMs, max(startMs + 5_000, maxMs + 500))
                         }
-                    } catch {
-                        break
+                        markCovered(startMs..<advanceTo)
+                        rounds += 1
+                        // 控制请求节奏：既不给服务端压力，也让后续段落在观看过程中陆续补齐
+                        try? await Task.sleep(nanoseconds: 1_000_000_000)
+                    } else {
+                        let nowPlay = playheadMs()
+                        // 重试期间用户已大幅跳转，转去拉新位置，不计入连续失败
+                        if abs(nowPlay - playMs) > 20_000 { continue }
+                        consecutiveFailures += 1
+                        if nowPlay > startMs + 5_000 {
+                            markCovered(startMs..<min(endMs, nowPlay))
+                        }
+                        if consecutiveFailures >= 6 {
+                            // 连续失败后暂停请求，待播放进度明显变化后再探测，避免暂停离线时空转请求
+                            let pausedAt = nowPlay
+                            while !Task.isCancelled && abs(playheadMs() - pausedAt) < 30_000 {
+                                try? await Task.sleep(nanoseconds: 3_000_000_000)
+                            }
+                            consecutiveFailures = 5
+                        } else {
+                            let waitSec = UInt64(min(30, consecutiveFailures * 5))
+                            try? await Task.sleep(nanoseconds: waitSec * 1_000_000_000)
+                        }
                     }
-                    rounds += 1
-                    // 控制请求节奏：既不给服务端压力，也让后面的段落在观看过程中陆续补齐
-                    try? await Task.sleep(nanoseconds: 600_000_000)
                 }
                 continuation.finish()
             }
@@ -823,7 +909,8 @@ extension DouyinBridge {
     /// 诊断用：同一接口，显式指定 start_time/end_time 窗口
     static let danmakuWindowJS = #"""
     const r = await req('GET', '/aweme/v1/web/danmaku/get_v2/?' + q({ app_name: 'aweme', format: 'json', group_id: id, item_id: id, start_time: from, end_time: to, duration: dur }));
-    const d = parse(r.t) || {};
+    const d = parse(r.t);
+    if (!d) return JSON.stringify({ status: r.s === 200 ? 403 : r.s, items: [] });
     return JSON.stringify({ status: r.s, items: (d.danmaku_list || []).filter(x => x && x.text).map(x => ({ id: String(x.danmaku_id), text: x.text, offset: (x.offset_time || 0) / 1000 })) });
     """#
 
