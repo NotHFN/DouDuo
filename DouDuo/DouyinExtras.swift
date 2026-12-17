@@ -284,7 +284,7 @@ extension DouyinBridge {
                 var rounds = 0
                 var consecutiveFailures = 0
 
-                func playheadMs() -> Int {
+                let playheadMs: @MainActor () -> Int = {
                     guard DDNowPlaying.id == id, DDNowPlaying.time.isFinite, DDNowPlaying.time > 0 else { return 0 }
                     return Int(DDNowPlaying.time * 1000)
                 }
