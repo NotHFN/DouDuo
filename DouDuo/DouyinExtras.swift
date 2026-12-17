@@ -1171,6 +1171,13 @@ private struct DYOptionalRefresh: ViewModifier {
     }
 }
 
+private struct DYOptionalAccessibilityID: ViewModifier {
+    let id: String?
+    @ViewBuilder func body(content: Content) -> some View {
+        if let id { content.accessibilityIdentifier(id) } else { content }
+    }
+}
+
 struct DYGrid: View {
     let items: [DYAweme]
     let hasMore: Bool
@@ -1192,6 +1199,12 @@ struct DYGrid: View {
     var loadOnlyOnUserScroll = false
     var onRetry: (() -> Void)? = nil
     var onWeb: (() -> Void)? = nil
+    /// 可选头部视图：放进同一个 ScrollView 里，随作品网格一起向上滚出可视区
+    var header: AnyView? = nil
+    /// 传 header 时仅给网格本身挂无障碍标识，避免把头部按钮算进作品列表
+    var gridIdentifier: String? = nil
+    /// 向上滚动超过头部区域（约 120pt）时回调（用于顶栏显示紧凑标题）
+    var onHeaderHidden: ((Bool) -> Void)? = nil
     private let cols = [GridItem(.adaptive(minimum: 140), spacing: 2)]
     @State private var focusVisible = false
     @State private var userScrolled = false
@@ -1235,11 +1248,13 @@ struct DYGrid: View {
         GeometryReader { outer in
           ScrollViewReader { proxy in
             ScrollView {
+                if let header { header }
                 LazyVGrid(columns: cols, spacing: 2) {
                     ForEach(Array(items.enumerated()), id: \.element.id) { i, a in
                         gridButton(i, a)
                     }
                 }
+                .modifier(DYOptionalAccessibilityID(id: gridIdentifier))
                 if let error {
                     if onRetry != nil || onWeb != nil {
                         DYSearchErrorView(message: error, onRetry: onRetry, onWeb: onWeb)
@@ -1273,6 +1288,11 @@ struct DYGrid: View {
             }
             .onScrollPhaseChange { _, phase in
                 if loadOnlyOnUserScroll, phase == .interacting { userScrolled = true }
+            }
+            .onScrollGeometryChange(for: Bool.self) { geo in
+                geo.contentOffset.y + geo.contentInsets.top > 120
+            } action: { _, past in
+                onHeaderHidden?(past)
             }
             .overlay(alignment: .bottom) {
                 if let focusID, !focusVisible, items.contains(where: { $0.id == focusID }) {
@@ -3264,8 +3284,9 @@ struct DYAuthorScreen: View {
     @State private var blockBusy = false
     @State private var confirmBlock = false
     @State private var player: DYAuthorPlay?
+    @State private var compactTitle = false
 
-    var body: some View {
+    private var authorHeader: some View {
         VStack(alignment: .leading, spacing: 12) {
             if let u = user {
                 DYUserHeader(user: u)
@@ -3286,26 +3307,38 @@ struct DYAuthorScreen: View {
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("douyin.author.web")
             }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.top, 8)
+        .padding(.bottom, 12)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
             if let followMsg {
                 Text(followMsg).font(.caption2).foregroundStyle(.orange)
+                    .padding(.top, 4).padding(.bottom, 6)
             }
             DYGrid(items: posts, hasMore: hasMore, loading: loading, error: postErr, onLoadMore: { requestMore() }, onOpen: { i in
                 onWorkPresentationChange?(true)
                 player = DYAuthorPlay(playback: DYListPlayback(items: posts, start: i))
-            }, focusID: recentID)
+            }, focusID: recentID, header: AnyView(authorHeader), gridIdentifier: "douyin.author.works", onHeaderHidden: { hidden in
+                guard compactTitle != hidden else { return }
+                withAnimation(.easeInOut(duration: 0.18)) { compactTitle = hidden }
+            })
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .accessibilityIdentifier("douyin.author.works")
         }
         .padding(.horizontal, 16)
-        .padding(.top, 8)
         .background(Color.ddBackground)
         .dyEdgeBack(enabled: edgeBackEnabled) { close() }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("douyin.author.panel")
         .navigationBarBackButtonHidden()
+        .navigationTitle(edgeBackEnabled && compactTitle ? (user?.name ?? author.name) : "")
+        .navigationBarTitleDisplayMode(.inline)
         .toolbar(.hidden, for: .tabBar)
         .toolbar(.visible, for: .navigationBar)
-        .toolbarBackground(.hidden, for: .navigationBar)
+        .toolbarBackground(edgeBackEnabled && compactTitle ? .automatic : .hidden, for: .navigationBar)
         .toolbar {
             ToolbarItem(placement: .navigation) {
                 Button("返回", systemImage: "chevron.backward", action: close)
