@@ -2186,6 +2186,8 @@ struct DYUpstreamFeedScreen: DYRecommendFeedHost {
     @AppStorage(DYDuoStatusPrefs.outerShowKey) private var outerStatusShown = false
     @AppStorage(DYDuoStatusPrefs.alignOuterKey) private var alignOuter = false
     @AppStorage(DYDuoStatusPrefs.alignInnerKey) private var alignInner = true
+    @AppStorage(DYConceptMetrics.railScaleKey) private var conceptRailScale = 1.0
+    @AppStorage(DYConceptMetrics.railEdgeHugKey) private var conceptRailEdgeHug = false
     /// 概念模式 Duo 外屏：消息 / 我的（独立全屏页，根视图管不到）也藏时间 / 信号，交给顶层遮罩窗口
     private var coverStatusHidden: Bool {
         chromeMode == .conceptRail && DYDuoMetrics.isDuoHardware && hingeClosed && !outerStatusShown && (showMessages || showMine)
@@ -2998,12 +3000,14 @@ struct DYUpstreamFeedScreen: DYRecommendFeedHost {
             let navHidden = hidesConceptNavForLandscape
             let layout = navHidden ? DYConceptRailLayout.fitting(h - 24, avatar: false)
                                    : DYConceptRailLayout.forScreen(height: h, avatar: false)
+            let scale = DYConceptMetrics.clampedScale(conceptRailScale)
             DDBoostFade {
                 if let actions { actions.id(entry.map { "\($0.tab)-\($0.id)" } ?? "live-channel") }
             }
             .environment(\.dyConceptRailLayout, layout)
-            // 列宽 54、胶囊宽 44 居中：右边距扣掉多出的一半，按钮和下面那根对齐
-            .padding(.trailing, DYConceptMetrics.edge - (DYRailCapsule.columnWidth - DYConceptMetrics.width) / 2)
+            .scaleEffect(scale, anchor: .trailing)
+            // 列宽 54、胶囊宽 44 居中：右边距扣掉缩放后多出的一半，按钮和下面那根对齐
+            .padding(.trailing, DYConceptMetrics.railTrailingPadding(hug: conceptRailEdgeHug, scale: scale))
             .padding(.bottom, navHidden ? max(12, (h - layout.height) / 2)
                                         : DYConceptMetrics.centeredRailBottom(screenHeight: h, railHeight: layout.height))
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
@@ -3065,7 +3069,7 @@ struct DYUpstreamFeedScreen: DYRecommendFeedHost {
     /// Duo 展开横放：系统把时间/电池放进右侧竖列，位置由系统定、App 挪不动。右缘两根胶囊对齐到这一列
     /// 外屏、内屏分别由设置开关决定（默认只对齐内屏）
     private var alignsConceptToStatusColumn: Bool {
-        DYDuoMetrics.isDuoHardware && (hingeClosed ? alignOuter : alignInner)
+        !conceptRailEdgeHug && DYDuoMetrics.isDuoHardware && (hingeClosed ? alignOuter : alignInner)
     }
 
     /// 概念简洁：信息 / 我的页右下角也是这根导航胶囊。点推荐 / 直播关掉信息页回首页对应频道；信息 / 我的原地切换
@@ -4854,6 +4858,8 @@ private extension Double {
 
 struct DYUpstreamVideoPage: View {
     @Environment(\.dyConceptRailLayout) private var conceptRailLayout
+    @AppStorage(DYConceptMetrics.railScaleKey) private var conceptRailScale = 1.0
+    @AppStorage(DYConceptMetrics.railEdgeHugKey) private var conceptRailEdgeHug = false
     @Environment(\.dyStandaloneBackIdentifier) private var backIdentifier
     @Environment(\.dyOfflineVideoPlayback) private var offlinePlayback
     private var usesOfflineFile: Bool { offlinePlayback?.inLibrary == true }
@@ -5191,7 +5197,10 @@ struct DYUpstreamVideoPage: View {
     private func actionRail(_ fg: Color, edge: HorizontalEdge) -> some View {
         Group {
             if (rootRailTab != nil && onBack == nil) || conceptStandalone {
-                Color.clear.frame(width: actionColumnWidth, height: 0).allowsHitTesting(false)
+                let saved = chromeMode == .conceptRail
+                    ? DYConceptMetrics.savedWidth(hug: conceptRailEdgeHug, scale: DYConceptMetrics.clampedScale(conceptRailScale))
+                    : 0
+                Color.clear.frame(width: max(24, actionColumnWidth - saved), height: 0).allowsHitTesting(false)
             } else {
                 actions(fg)
                     .fixedSize()
@@ -5230,12 +5239,14 @@ struct DYUpstreamVideoPage: View {
         GeometryReader { screen in
             let h = screen.size.height
             let layout = DYConceptRailLayout.forScreen(height: h, avatar: false)
+            let scale = DYConceptMetrics.clampedScale(conceptRailScale)
             VStack(spacing: theme.media.actionGroupSpacing) {
                 if let onBack { backButton(fg, onBack).themeShadow(.mediaLabel) }
                 conceptColumn(fg)
             }
             .environment(\.dyConceptRailLayout, layout)
-            .padding(.trailing, DYConceptMetrics.edge - (DYRailCapsule.columnWidth - DYConceptMetrics.width) / 2)
+            .scaleEffect(scale, anchor: .trailing)
+            .padding(.trailing, DYConceptMetrics.railTrailingPadding(hug: conceptRailEdgeHug, scale: scale))
             .padding(.bottom, DYConceptMetrics.centeredRailBottom(screenHeight: h, railHeight: layout.height))
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
             .animation(.easeOut(duration: 0.2), value: layout)

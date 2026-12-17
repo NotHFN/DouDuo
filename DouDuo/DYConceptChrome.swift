@@ -39,6 +39,25 @@ enum DYConceptMetrics {
     static let navTint: Double = 0.45
     /// 设置「按钮胶囊」：关掉时右侧按钮列只留图标，不画玻璃胶囊底（导航胶囊不受影响）
     static let railGlassKey = "douyin_concept_rail_glass_v1"
+    /// 设置「右侧栏缩放」：仅概念模式，默认 1.0（范围 0.70...1.0）
+    static let railScaleKey = "douyin_concept_rail_scale_v1"
+    static let railScaleRange: ClosedRange<Double> = 0.70...1.0
+    /// 设置「右侧栏贴边」：仅概念模式，开启后收紧右缘间距且不向状态栏列内移
+    static let railEdgeHugKey = "douyin_concept_rail_edge_hug_v1"
+    static let hugEdge: CGFloat = 2
+    static func clampedScale(_ raw: Double) -> CGFloat {
+        guard raw.isFinite else { return 1 }
+        return CGFloat(min(railScaleRange.upperBound, max(railScaleRange.lowerBound, raw)))
+    }
+    static func effectiveEdge(hug: Bool) -> CGFloat { hug ? hugEdge : edge }
+    /// 列宽 54、胶囊宽 44 居中：扣掉缩放后右侧多出的一半，让按钮列与底部导航胶囊右缘对齐
+    static func railTrailingPadding(hug: Bool, scale: CGFloat) -> CGFloat {
+        effectiveEdge(hug: hug) - (DYRailCapsule.columnWidth - width) / 2 * scale
+    }
+    /// 相对默认（100%、不贴边）省出来的右侧侵入宽度
+    static func savedWidth(hug: Bool, scale: CGFloat) -> CGFloat {
+        width * (1 - scale) + (edge - effectiveEdge(hug: hug))
+    }
     /// 简介文字、进度条给右侧这一列让出的宽度
     static var trailingReserve: CGFloat { width + edge + 8 }
 }
@@ -197,7 +216,11 @@ struct DYConceptNavCapsule: View {
     }
 
     @AppStorage(DYConceptNavSlots.key) private var slotsRaw = DYConceptNavSlots.encode(DYConceptNavSlots.defaults)
+    @AppStorage(DYConceptMetrics.railScaleKey) private var railScaleRaw = 1.0
+    @AppStorage(DYConceptMetrics.railEdgeHugKey) private var railEdgeHug = false
     private var slotIDs: [String] { DYConceptNavSlots.decode(slotsRaw) }
+    private var railScale: CGFloat { showsChannels ? DYConceptMetrics.clampedScale(railScaleRaw) : 1 }
+    private var railEdge: CGFloat { DYConceptMetrics.effectiveEdge(hug: showsChannels && railEdgeHug) }
 
     private var liveEntry: Entry {
         Entry(id: "live", title: "直播", icon: "dot.radiowaves.left.and.right",
@@ -267,10 +290,11 @@ struct DYConceptNavCapsule: View {
                     DYImmersiveExitButton(tint: theme.media.onMedia.color(for: scheme), action: onImmersive)
                 } else {
                     // 面板在胶囊左边，像漫画对话框一样从「更多」那格引出来；胶囊本身不被挡
+                    let scale = railScale
                     HStack(alignment: .bottom, spacing: 4) {
                         if moreOpen {
                             morePanel
-                                .padding(.bottom, DYConceptMetrics.navPadding + DYConceptMetrics.navItemHeight / 2
+                                .padding(.bottom, (DYConceptMetrics.navPadding + DYConceptMetrics.navItemHeight / 2) * scale
                                          - DYConceptMetrics.bubbleTailBottom)
                                 // 弹出：从「更多」那格「咚」地蹦出来（过冲回弹）；收回：快速缩回那格
                                 .transition(.asymmetric(
@@ -278,10 +302,13 @@ struct DYConceptNavCapsule: View {
                                     removal: .scale(scale: 0.3, anchor: .bottomTrailing).combined(with: .opacity)))
                         }
                         capsule
+                            .frame(width: DYConceptMetrics.width * scale,
+                                   height: DYConceptMetrics.navHeight(items: entries.count) * scale,
+                                   alignment: .bottomTrailing)
                     }
                 }
             }
-            .padding(.trailing, DYConceptMetrics.edge)
+            .padding(.trailing, railEdge)
             .padding(.bottom, DYConceptMetrics.bottom)
         }
         .onChange(of: immersive) { _, on in if on { moreOpen = false } }
@@ -383,7 +410,7 @@ struct DYConceptNavCapsule: View {
                 }
         )
         .overlay(alignment: .topTrailing) { lens(list) }
-        .scaleEffect(touch == nil ? 1 : 1.1, anchor: .bottomTrailing)
+        .scaleEffect(touch == nil ? railScale : railScale * 1.1, anchor: .bottomTrailing)
         .animation(.spring(response: 0.28, dampingFraction: 0.72), value: touch)
         .sensoryFeedback(.selection, trigger: touch?.current)
     }

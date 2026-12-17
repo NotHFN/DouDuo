@@ -706,6 +706,8 @@ struct DYMessagesScreen: View {
     @Environment(\.layoutDirection) private var layoutDirection
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage(DDChromeMode.key) private var chromeModeRaw = DDChromeMode.classic.rawValue
+    @AppStorage(DYConceptMetrics.railScaleKey) private var conceptRailScale = 1.0
+    @AppStorage(DYConceptMetrics.railEdgeHugKey) private var conceptRailEdgeHug = false
     let bridge: DouyinBridge
     var onClose: (() -> Void)? = nil
     /// 右侧栏底部「我的」：给了 mineContent 就在信息页里原地切换（不跳页）；只给 onMine 则交外层处理
@@ -1294,6 +1296,7 @@ struct DYMessagesScreen: View {
         GeometryReader { screen in
             let h = screen.size.height
             let l = DYConceptRailLayout.forScreen(height: h, avatar: false)
+            let scale = DYConceptMetrics.clampedScale(conceptRailScale)
             let rows = showingMine ? 0 : (navigation.isChat ? 5 : 4)
             let railHeight = DYConceptRailLayout.verticalPadding * 2 + l.rowHeight * CGFloat(rows) + l.spacing * CGFloat(max(0, rows - 1))
             ZStack(alignment: .bottomTrailing) {
@@ -1338,7 +1341,8 @@ struct DYMessagesScreen: View {
                     .frame(width: DYRailCapsule.columnWidth)
                     }
                 }
-                .padding(.trailing, DYConceptMetrics.edge - (DYRailCapsule.columnWidth - DYConceptMetrics.width) / 2)
+                .scaleEffect(scale, anchor: .trailing)
+                .padding(.trailing, DYConceptMetrics.railTrailingPadding(hug: conceptRailEdgeHug, scale: scale))
                 .padding(.bottom, DYConceptMetrics.centeredRailBottom(screenHeight: h, railHeight: railHeight))
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
                 .themeShadow(.mediaLabel)

@@ -14,6 +14,8 @@ struct DYSettingsScreen: View {
     @AppStorage(DDAppearance.key) private var appearance = DDAppearance.dark.rawValue
     @AppStorage(DDChromeMode.key) private var chromeMode = DDChromeMode.classic.rawValue
     @AppStorage(DYConceptMetrics.railGlassKey) private var conceptRailGlass = true
+    @AppStorage(DYConceptMetrics.railScaleKey) private var conceptRailScale = 1.0
+    @AppStorage(DYConceptMetrics.railEdgeHugKey) private var conceptRailEdgeHug = false
     @AppStorage(DYCameraCutout.key) private var islandRing = true
     @AppStorage(DYDuoStatusPrefs.outerShowKey) private var outerStatusShown = false
     @AppStorage(DDFrameRateCap.key) private var cap60 = false
@@ -77,6 +79,17 @@ struct DYSettingsScreen: View {
                                          subtitle: "换掉推荐以外的三个图标") { EmptyView() }
                         }
                         .accessibilityIdentifier("settings.navSlots")
+                        DDSettingRow(icon: "arrow.right.to.line", tint: DDSettingTint.gray, title: "右侧栏贴边",
+                                     subtitle: conceptRailEdgeHug ? "紧靠屏幕右缘，减少画面遮挡" : "默认右缘留白") {
+                            Toggle("右侧栏贴边", isOn: $conceptRailEdgeHug).labelsHidden().tint(Color(uiColor: .systemGreen))
+                                .accessibilityIdentifier("settings.conceptRailEdgeHug")
+                        }
+                        DDSettingRow(icon: "arrow.down.right.and.arrow.up.left", tint: DDSettingTint.gray, title: "右侧栏缩放",
+                                     subtitle: "\(Int((conceptRailScale * 100).rounded()))%") {
+                            Slider(value: $conceptRailScale, in: DYConceptMetrics.railScaleRange, step: 0.05)
+                                .frame(width: 150)
+                                .accessibilityIdentifier("settings.conceptRailScale")
+                        }
                     }
                 } header: { Text("界面") }
 
