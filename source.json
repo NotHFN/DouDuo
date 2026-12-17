@@ -1,0 +1,53 @@
+{
+  "name": "抖多+ 自用源",
+  "subtitle": "NotHFN 的 DouDuo 定制版未签名 IPA 源",
+  "description": "基于 81199000/DouDuo（GPL-3.0）构建的自用定制版，安装包为未签名 IPA，需使用个人证书自行签名安装。",
+  "identifier": "me.rrmm.douduo.custom.source",
+  "sourceURL": "https://nothfn.github.io/DouDuo/source.json",
+  "iconURL": "https://nothfn.github.io/DouDuo/app-icon.png",
+  "sourceicon": "https://nothfn.github.io/DouDuo/app-icon.png",
+  "tintColor": "FE2C55",
+  "featuredApps": [
+    "me.rrmm.douduo.custom"
+  ],
+  "apps": [
+    {
+      "name": "抖多+",
+      "bundleIdentifier": "me.rrmm.douduo.custom",
+      "developerName": "NotHFN",
+      "subtitle": "自用定制版抖音客户端（未签名 IPA）",
+      "localizedDescription": "基于 81199000/DouDuo（GPL-3.0）构建的自用定制版，支持与官方版双开共存。\n\n最新版本说明（3.0.4）：\n- 基于上游 81199000/DouDuo 8b75c76（v3.0.4 后 1 提交）\n- 独立 Bundle ID（me.rrmm.douduo.custom）与显示名「抖多+」，支持与官方版双开共存\n- 评论区底部面板支持全屏展开（右上角按钮 / 标题栏上滑）与手势收起\n\n安装包为未签名 IPA，遵循 GPL-3.0，请使用个人证书自行签名安装。\n\n安装包为未签名 IPA，请使用个人证书自行签名安装。",
+      "iconURL": "https://nothfn.github.io/DouDuo/app-icon.png",
+      "tintColor": "FE2C55",
+      "category": "entertainment",
+      "version": "3.0.4",
+      "buildVersion": "156",
+      "versionDate": "2026-12-17T05:07:58Z",
+      "versionDescription": "- 基于上游 81199000/DouDuo 8b75c76（v3.0.4 后 1 提交）\n- 独立 Bundle ID（me.rrmm.douduo.custom）与显示名「抖多+」，支持与官方版双开共存\n- 评论区底部面板支持全屏展开（右上角按钮 / 标题栏上滑）与手势收起\n\n安装包为未签名 IPA，遵循 GPL-3.0，请使用个人证书自行签名安装。",
+      "downloadURL": "https://github.com/NotHFN/DouDuo/releases/download/v3.0.4-r1/DouDuo-3.0.4-build156-unsigned.ipa",
+      "size": 22961177,
+      "minOSVersion": "26.0",
+      "versions": [
+        {
+          "version": "3.0.4",
+          "buildVersion": "156",
+          "date": "2026-12-17T05:07:58Z",
+          "localizedDescription": "- 基于上游 81199000/DouDuo 8b75c76（v3.0.4 后 1 提交）\n- 独立 Bundle ID（me.rrmm.douduo.custom）与显示名「抖多+」，支持与官方版双开共存\n- 评论区底部面板支持全屏展开（右上角按钮 / 标题栏上滑）与手势收起\n\n安装包为未签名 IPA，遵循 GPL-3.0，请使用个人证书自行签名安装。",
+          "downloadURL": "https://github.com/NotHFN/DouDuo/releases/download/v3.0.4-r1/DouDuo-3.0.4-build156-unsigned.ipa",
+          "size": 22961177,
+          "minOSVersion": "26.0"
+        }
+      ],
+      "appPermissions": {
+        "entitlements": [],
+        "privacy": {
+          "NSCameraUsageDescription": "发布作品时拍摄视频或照片",
+          "NSMicrophoneUsageDescription": "发布作品时录制视频的声音",
+          "NSPhotoLibraryAddUsageDescription": "保存视频和图集到相册",
+          "NSPhotoLibraryUsageDescription": "发布作品时从相册选择视频或图片"
+        }
+      }
+    }
+  ],
+  "news": []
+}
