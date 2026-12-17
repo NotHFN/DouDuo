@@ -339,6 +339,21 @@ enum DYSearchGate {
     }
 }
 
+@MainActor
+enum DYSearchLastStatus {
+    static var code: Int?
+
+    static func hint(for message: String) -> String? {
+        guard message != DYSearchGate.loginRequiredMessage else { return nil }
+        switch code {
+        case -3: return "页面安全 SDK 未响应（-3），常见于抖音触发验证；可在网页版打开查看或完成验证"
+        case -2: return "请求超时（-2），请重试或在网页版打开"
+        case let c? where c < 0: return "连接异常（\(c)），请重试或在网页版打开"
+        default: return "若抖音触发安全验证或接口受限，可在网页版打开"
+        }
+    }
+}
+
 extension DouyinBridge {
     /// 搜索类接口抖音额外校验浏览器页面环境，这几段脚本只在隐藏网页里跑（DYNativeJS.isPageOnly）
     private static let searchUserMap = #"""
@@ -393,6 +408,7 @@ extension DouyinBridge {
 
     private static func searchError(status: Int, code: Int?, msg: String?) -> Error? {
         if code == 8 || code == 2483 || (msg ?? "").contains("未登录") { return DYError.bad(DYSearchGate.loginRequiredMessage) }
+        if status == -2 || status == -3 { return DYError.bad("搜索请求超时，请稍后重试") }
         if status < 0 { return DYError.bad("搜索连接失败，请稍后重试") }
         if status != 200 { return DYError.blocked("HTTP \(status)") }
         if let code, code != 0 { return DYError.bad(msg.flatMap { $0.isEmpty ? nil : $0 } ?? "搜索暂不可用（\(code)）") }
@@ -403,6 +419,7 @@ extension DouyinBridge {
         let t0 = Date()
         let d = try await DYSearchGate.fetch(key: "general|\(kw)|\(offset)") { [self] in try await self.call(Self.searchGeneralJS, args: ["kw": kw, "cursor": offset]) }
         let p = try JSONDecoder().decode(DYSearchGeneralPage.self, from: d)
+        await MainActor.run { DYSearchLastStatus.code = p.status }
         DYLiveModel.log("DDSEARCH tab=general off=\(offset.split(separator: "|").first ?? "") http=\(p.status) code=\(p.code.map(String.init) ?? "-") n=\(p.items.count) users=\(p.users.count) guide=\(p.guide.count) ms=\(Int(Date().timeIntervalSince(t0) * 1000)) \(p.diag?.text ?? "")")
         if let e = Self.searchError(status: p.status, code: p.code, msg: p.msg) { throw e }
         return (p.items, p.users, p.guide, p.cursor, p.hasMore)
@@ -411,6 +428,7 @@ extension DouyinBridge {
     func searchUsers(_ kw: String, offset: String) async throws -> (items: [DYSearchUser], cursor: String, hasMore: Bool) {
         let d = try await DYSearchGate.fetch(key: "user|\(kw)|\(offset)") { [self] in try await self.call(Self.searchUserJS, args: ["kw": kw, "cursor": offset]) }
         let p = try JSONDecoder().decode(DYSearchUserPage.self, from: d)
+        await MainActor.run { DYSearchLastStatus.code = p.status }
         DYLiveModel.log("DDSEARCH tab=user off=\(offset.split(separator: "|").first ?? "") http=\(p.status) code=\(p.code.map(String.init) ?? "-") n=\(p.items.count) \(p.diag?.text ?? "")")
         if let e = Self.searchError(status: p.status, code: p.code, msg: p.msg) { throw e }
         return (p.items, p.cursor, p.hasMore)
@@ -427,6 +445,7 @@ extension DouyinBridge {
     func searchLive(_ kw: String, offset: String) async throws -> (items: [DYLiveRoom], cursor: String, hasMore: Bool) {
         let d = try await DYSearchGate.fetch(key: "live|\(kw)|\(offset)") { [self] in try await self.call(Self.searchLiveJS, args: ["kw": kw, "cursor": offset]) }
         let p = try JSONDecoder().decode(DYSearchLivePage.self, from: d)
+        await MainActor.run { DYSearchLastStatus.code = p.status }
         DYLiveModel.log("DDSEARCH tab=live off=\(offset.split(separator: "|").first ?? "") http=\(p.status) code=\(p.code.map(String.init) ?? "-") n=\(p.items.count) \(p.diag?.text ?? "")")
         if let e = Self.searchError(status: p.status, code: p.code, msg: p.msg) { throw e }
         return (p.items, p.cursor, p.hasMore)
@@ -545,6 +564,8 @@ struct DYLoadOnScrollBottom: ViewModifier {
 
 struct DYSearchUserList: View {
     @ObservedObject var pager: DYSearchPager<DYSearchUser>
+    var onRetry: (() -> Void)? = nil
+    var onWeb: (() -> Void)? = nil
     let onOpen: (DYSearchUser) -> Void
     @State private var lastVisible = false
     var body: some View {
@@ -557,7 +578,8 @@ struct DYSearchUserList: View {
                         .onAppear { if u.id == pager.items.last?.id { lastVisible = true } }
                         .onDisappear { if u.id == pager.items.last?.id { lastVisible = false } }
                 }
-                DYSearchFooter(loading: pager.loading, error: pager.error, empty: pager.items.isEmpty)
+                DYSearchFooter(loading: pager.loading, error: pager.error, empty: pager.items.isEmpty,
+                               onRetry: onRetry, onWeb: onWeb)
             }
         }
         .modifier(DYLoadOnScrollBottom(lastVisible: lastVisible) { Task { await pager.loadMore() } })
@@ -568,6 +590,8 @@ struct DYSearchUserList: View {
 
 struct DYSearchLiveList: View {
     @ObservedObject var pager: DYSearchPager<DYLiveRoom>
+    var onRetry: (() -> Void)? = nil
+    var onWeb: (() -> Void)? = nil
     let onOpen: (DYLiveRoom) -> Void
     @State private var lastVisible = false
     private let cols = [GridItem(.adaptive(minimum: 160), spacing: 6)]
@@ -583,7 +607,8 @@ struct DYSearchLiveList: View {
                 }
             }
             .padding(.horizontal, 6)
-            DYSearchFooter(loading: pager.loading, error: pager.error, empty: pager.items.isEmpty)
+            DYSearchFooter(loading: pager.loading, error: pager.error, empty: pager.items.isEmpty,
+                           onRetry: onRetry, onWeb: onWeb)
         }
         .modifier(DYLoadOnScrollBottom(lastVisible: lastVisible) { Task { await pager.loadMore() } })
         .onChange(of: pager.items.count) { _, _ in lastVisible = false }
@@ -611,13 +636,48 @@ struct DYSearchLiveList: View {
     }
 }
 
+struct DYSearchErrorView: View {
+    let message: String
+    var onRetry: (() -> Void)? = nil
+    var onWeb: (() -> Void)? = nil
+    var body: some View {
+        VStack(spacing: 10) {
+            Text(message).font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
+            if let hint = DYSearchLastStatus.hint(for: message) {
+                Text(hint).font(.caption2).foregroundStyle(.tertiary).multilineTextAlignment(.center)
+            }
+            if onRetry != nil || onWeb != nil {
+                HStack(spacing: 10) {
+                    if let onRetry {
+                        Button("重试", action: onRetry)
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
+                            .accessibilityIdentifier("douyin.search.retry")
+                    }
+                    if let onWeb {
+                        Button("网页版打开", action: onWeb)
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .accessibilityIdentifier("douyin.search.web")
+                    }
+                }
+                .padding(.top, 2)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .padding(24)
+    }
+}
+
 struct DYSearchFooter: View {
     let loading: Bool
     let error: String?
     let empty: Bool
+    var onRetry: (() -> Void)? = nil
+    var onWeb: (() -> Void)? = nil
     var body: some View {
         if let error {
-            Text(error).font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center).padding(24)
+            DYSearchErrorView(message: error, onRetry: onRetry, onWeb: onWeb)
         } else if loading {
             ProgressView().tint(.primary).padding(24)
         } else if empty {

@@ -1190,6 +1190,8 @@ struct DYGrid: View {
     var selection: Binding<Set<String>>? = nil
     /// 搜索用：只有用户手指拖动过、且底部进入可视区才翻页（不在列表刚出来时自动拉下一页）
     var loadOnlyOnUserScroll = false
+    var onRetry: (() -> Void)? = nil
+    var onWeb: (() -> Void)? = nil
     private let cols = [GridItem(.adaptive(minimum: 140), spacing: 2)]
     @State private var focusVisible = false
     @State private var userScrolled = false
@@ -1239,8 +1241,12 @@ struct DYGrid: View {
                     }
                 }
                 if let error {
-                    Text(error).font(.footnote).foregroundStyle(.secondary)
-                        .multilineTextAlignment(.center).padding(24)
+                    if onRetry != nil || onWeb != nil {
+                        DYSearchErrorView(message: error, onRetry: onRetry, onWeb: onWeb)
+                    } else {
+                        Text(error).font(.footnote).foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center).padding(24)
+                    }
                 } else if loading {
                     ProgressView().tint(.primary).padding(24)
                 } else if items.isEmpty {
@@ -2086,6 +2092,7 @@ struct DYSearchScreen: View {
     @Environment(\.dismiss) private var dismiss
     @State private var state: DYSearchSession
     @State private var open: DYListTarget?
+    @State private var web: DYWebTarget?
 
     init(bridge: DouyinBridge, onAuthor: @escaping (DYAweme) -> Void, initialQuery: String = "",
          session: DYSearchSession? = nil, onClose: (() -> Void)? = nil) {
@@ -2246,9 +2253,15 @@ struct DYSearchScreen: View {
             guard !Task.isCancelled else { return }
             state.suggestions = result
         }
-        .fullScreenCover(item: $open, onDismiss: { state.presentsVideo = false }) { t in
+        .fullScreenCover(item: $open, onDismiss: { state.presentsVideo = web != nil }) { t in
             DYListPlayer(bridge: bridge, title: t.title, playback: t.playback,
                          loadMore: t.model.map { m in { await m.loadMore() } }, onAuthor: onAuthor, presentsAuthor: true)
+        }
+        .fullScreenCover(item: $web, onDismiss: {
+            state.presentsVideo = open != nil
+            retryCurrentTab(reloadBridge: true)
+        }) { t in
+            DouyinWebScreen(start: t.url)
         }
     }
 
@@ -2258,6 +2271,7 @@ struct DYSearchScreen: View {
 
     /// 搜索结果：分类标签 + 细分词 + 当前分类的列表（官方同款排布）
     @ViewBuilder private var resultsSection: some View {
+        let onRetry = { retryCurrentTab(reloadBridge: true) }
         VStack(spacing: 8) {
             DYSearchTabBar(tabs: tabs, selected: Binding(get: { state.tab }, set: { selectTab($0) }))
             if !state.guide.isEmpty, state.tab == .general || state.tab == .video {
@@ -2272,18 +2286,21 @@ struct DYSearchScreen: View {
             }
         case .video:
             if let model = state.videos {
-                DYSearchResults(model: model, onOpen: { i in openVideo(model, i) })
+                DYSearchResults(model: model, onOpen: { i in openVideo(model, i) }, onRetry: onRetry, onWeb: openWebSearch)
             }
         case .user:
             if let pager = state.users {
-                DYSearchUserList(pager: pager) { u in onAuthor(DYSearchAuthorStub.aweme(u.author)) }
+                DYSearchUserList(pager: pager, onRetry: onRetry, onWeb: openWebSearch,
+                                 onOpen: { u in onAuthor(DYSearchAuthorStub.aweme(u.author)) })
+                    .id(ObjectIdentifier(pager))
             }
         case .live:
             if let pager = state.lives {
-                DYSearchLiveList(pager: pager) { room in
+                DYSearchLiveList(pager: pager, onRetry: onRetry, onWeb: openWebSearch, onOpen: { room in
                     DYLiveModel.log("DDSEARCH open-live room=\(room.id)")
                     openLiveRoom?(room)
-                }
+                })
+                .id(ObjectIdentifier(pager))
             }
         }
     }
@@ -2297,7 +2314,8 @@ struct DYSearchScreen: View {
                     .accessibilityIdentifier("douyin.search.general.user")
                 Divider().opacity(0.3)
             }
-            DYSearchResults(model: model, onOpen: { i in openVideo(model, i) })
+            DYSearchResults(model: model, onOpen: { i in openVideo(model, i) },
+                            onRetry: { retryCurrentTab(reloadBridge: true) }, onWeb: openWebSearch)
         }
     }
 
@@ -2412,9 +2430,53 @@ struct DYSearchScreen: View {
         state.videos = nil
         state.users = nil
         state.lives = nil
+        DYSearchLastStatus.code = nil
         if !tabs.contains(state.tab) { state.tab = .general }
         startGeneral(keepGuide: false)
         if state.tab != .general { prepareTab(state.tab) }
+    }
+
+    private var webSearchURL: URL {
+        let w = effectiveKeyword.isEmpty ? state.lastRun : effectiveKeyword
+        let tabType: String = switch state.tab {
+        case .general: "general"
+        case .video: "video"
+        case .user: "user"
+        case .live: "live"
+        }
+        guard !w.isEmpty,
+              let base = URL(string: "https://www.douyin.com/search/")?.appendingPathComponent(w),
+              var comps = URLComponents(url: base, resolvingAgainstBaseURL: false) else {
+            return DouyinWeb.home
+        }
+        comps.queryItems = [URLQueryItem(name: "type", value: tabType)]
+        return comps.url ?? DouyinWeb.home
+    }
+
+    private func openWebSearch() {
+        state.presentsVideo = true
+        web = DYWebTarget(url: webSearchURL)
+    }
+
+    private func retryCurrentTab(reloadBridge: Bool) {
+        let w = effectiveKeyword.isEmpty ? state.lastRun : effectiveKeyword
+        guard !w.isEmpty else { return }
+        DYSearchLastStatus.code = nil
+        if reloadBridge { bridge.reload() }
+        switch state.tab {
+        case .general:
+            state.generalUsers = []
+            startGeneral(keepGuide: state.chip != nil)
+        case .video:
+            state.videos = nil
+            prepareTab(.video)
+        case .user:
+            state.users = nil
+            prepareTab(.user)
+        case .live:
+            state.lives = nil
+            prepareTab(.live)
+        }
     }
 }
 
@@ -2430,9 +2492,12 @@ enum DYSearchAuthorStub {
 private struct DYSearchResults: View {
     @ObservedObject var model: DYPagedModel
     let onOpen: (Int) -> Void
+    var onRetry: (() -> Void)? = nil
+    var onWeb: (() -> Void)? = nil
     var body: some View {
         DYGrid(items: model.items, hasMore: model.hasMore, loading: model.loading, error: model.error,
-               onLoadMore: { Task { await model.loadMore() } }, onOpen: onOpen, loadOnlyOnUserScroll: true)
+               onLoadMore: { Task { await model.loadMore() } }, onOpen: onOpen, loadOnlyOnUserScroll: true,
+               onRetry: onRetry, onWeb: onWeb)
     }
 }
 
