@@ -18,6 +18,13 @@ jobs:
     # （见 actions/runner-images：Xcode 27 GA，默认 Xcode 27.1，带 iOS 27 SDK）。
     runs-on: xcode-27
     timeout-minutes: 90
+    permissions:
+      contents: read
+    outputs:
+      artifact_name: ${{ steps.meta.outputs.artifact_name }}
+      ipa: ${{ steps.meta.outputs.ipa }}
+      version: ${{ steps.meta.outputs.version }}
+      build: ${{ steps.meta.outputs.build }}
 
     steps:
       - uses: actions/checkout@v4
@@ -61,6 +68,19 @@ jobs:
         run: |
           set -o pipefail
           mkdir -p build
+          EXTRA_ARGS=()
+          if [ "${GITHUB_REF}" = "refs/heads/custom" ]; then
+            read -r BASE_VER BASE_BUILD < <(python3 -c '
+          import re
+          from pathlib import Path
+          s = Path("project.yml").read_text()
+          v = re.search(r"^\s*MARKETING_VERSION:\s*\"?([^\"\s]+)\"?", s, re.M).group(1)
+          b = re.search(r"^\s*CURRENT_PROJECT_VERSION:\s*\"?([^\"\s]+)\"?", s, re.M).group(1)
+          print(v, b)
+          ')
+            EXTRA_ARGS+=("MARKETING_VERSION=${BASE_VER}.${GITHUB_RUN_NUMBER}" "CURRENT_PROJECT_VERSION=${BASE_BUILD}.${GITHUB_RUN_NUMBER}")
+            echo "Custom version override: ${EXTRA_ARGS[*]}"
+          fi
           xcodebuild \
             -project DouDuo.xcodeproj \
             -scheme DouDuo \
@@ -74,6 +94,7 @@ jobs:
             CODE_SIGN_ENTITLEMENTS="" \
             DEVELOPMENT_TEAM="" \
             PROVISIONING_PROFILE_SPECIFIER="" \
+            ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"} \
             archive > build.log 2>&1 || {
               echo "::error::编译失败，下面是诊断信息"
               echo "===== build.log 总行数 ====="
@@ -98,7 +119,14 @@ jobs:
           VERSION=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Info.plist")
           BUILD=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$APP/Info.plist")
           DATE=$(date -u +%Y%m%d)
-          { echo "ipa=$(basename "$IPA")"; echo "version=$VERSION"; echo "build=$BUILD"; echo "date=$DATE"; } >> "$GITHUB_OUTPUT"
+          ARTIFACT="DouDuo-${VERSION}-build${BUILD}-unsigned-${DATE}"
+          {
+            echo "ipa=$(basename "$IPA")"
+            echo "version=$VERSION"
+            echo "build=$BUILD"
+            echo "date=$DATE"
+            echo "artifact_name=$ARTIFACT"
+          } >> "$GITHUB_OUTPUT"
           shasum -a 256 "$IPA"
 
       - name: 上传完整编译日志
@@ -113,7 +141,80 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           # 产物名带版本号与日期，下载下来一眼知道是哪一版
-          name: DouDuo-${{ steps.meta.outputs.version }}-build${{ steps.meta.outputs.build }}-unsigned-${{ steps.meta.outputs.date }}
+          name: ${{ steps.meta.outputs.artifact_name }}
           path: build/ipa/*.ipa
           if-no-files-found: error
           retention-days: 14
+
+  publish:
+    needs: build
+    if: github.ref == 'refs/heads/custom'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+
+      - name: 下载编译产物
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.build.outputs.artifact_name }}
+          path: dist
+
+      - name: 发布 GitHub Release 并更新 source.json
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ needs.build.outputs.version }}
+          BUILD: ${{ needs.build.outputs.build }}
+          IPA_NAME: ${{ needs.build.outputs.ipa }}
+        run: |
+          set -euo pipefail
+          IPA="dist/${IPA_NAME}"
+          SHA_FILE="dist/${IPA_NAME}.sha256"
+          (cd dist && sha256sum "${IPA_NAME}" > "${IPA_NAME}.sha256")
+          TAG="v${VERSION}-r${GITHUB_RUN_NUMBER}"
+          DATE_ISO=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+          CHANGES=$(git log --no-merges --pretty=format:'- %s (%h)' origin/main..HEAD 2>/dev/null || git log -n 5 --no-merges --pretty=format:'- %s (%h)')
+          NOTES=$(printf '定制改动：\n%s\n\n安装包为未签名 IPA，遵循 GPL-3.0，请使用个人证书自行签名安装。' "$CHANGES")
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$IPA" "$SHA_FILE" --clobber
+          else
+            gh release create "$TAG" "$IPA" "$SHA_FILE" \
+              --target "${GITHUB_SHA}" \
+              --title "抖多+ ${VERSION} (r${GITHUB_RUN_NUMBER})" \
+              --notes "$NOTES" \
+              --latest
+          fi
+
+          OWNER_LOWER=$(echo "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')
+          REPO_NAME="${GITHUB_REPOSITORY#*/}"
+          PAGES_BASE="https://${OWNER_LOWER}.github.io/${REPO_NAME}"
+          DOWNLOAD_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/${IPA_NAME}"
+
+          TMP_PAGES=$(mktemp -d)
+          trap 'rm -rf "$TMP_PAGES"' EXIT
+          if ! git clone --depth 1 --branch gh-pages "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "$TMP_PAGES" 2>/dev/null; then
+            git -C "$TMP_PAGES" init -q -b gh-pages
+            git -C "$TMP_PAGES" remote add origin "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          fi
+          cp docs/brand/app-icon.png "$TMP_PAGES/app-icon.png"
+          touch "$TMP_PAGES/.nojekyll"
+          python3 scripts/generate_source_json.py \
+            --ipa "$IPA" \
+            --download-url "$DOWNLOAD_URL" \
+            --source-url "${PAGES_BASE}/source.json" \
+            --icon-url "${PAGES_BASE}/app-icon.png" \
+            --date "$DATE_ISO" \
+            --notes "$NOTES" \
+            --developer "${GITHUB_REPOSITORY_OWNER}" \
+            --output "$TMP_PAGES/source.json"
+          git -C "$TMP_PAGES" config user.name "github-actions[bot]"
+          git -C "$TMP_PAGES" config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git -C "$TMP_PAGES" add source.json app-icon.png .nojekyll
+          if ! git -C "$TMP_PAGES" diff --cached --quiet; then
+            git -C "$TMP_PAGES" commit -q -m "chore(repo): publish source.json for ${TAG}"
+            git -C "$TMP_PAGES" push origin HEAD:gh-pages
+          fi
