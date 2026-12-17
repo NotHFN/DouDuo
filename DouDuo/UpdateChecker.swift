@@ -18,7 +18,7 @@ enum DDUpdateChecker {
     static let dismissedKey = "douduo_dismissed_update_v1"
     /// 自家分发：软件源（R2）与更新页
     static let sourceURL = URL(string: "https://dl.oneduo.app/douduo/douduo.json")!
-    static let updatePage = URL(string: "https://oneduo.app/")!
+    static let updatePage = URL(string: "https://github.com/\(repo)/releases")!
     /// 「关于」跳转的开源仓库（GitHub，公开）
     static var repoURL: URL { URL(string: "https://github.com/\(repo)")! }
 

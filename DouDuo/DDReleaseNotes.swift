@@ -96,7 +96,7 @@ struct DDReleaseNotesSheet: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
                     if case .update = mode {
-                        Text("新版本 \(version)（当前 \(DDUpdateChecker.currentVersion)）。打开电脑上的一键签就会自动装上新版，登录态会保留。还没装一键签的点「去一键签更新」到 oneduo.app 下载。")
+                        Text("上游已发布 \(version)（当前定制版 \(DDUpdateChecker.currentVersion)）。请在 NotHFN/DouDuo 同步上游并重新编译后，在签名工具刷新「抖多+ 自用源」更新，勿直接用一键签覆盖。")
                             .font(.subheadline).foregroundStyle(.secondary)
                             .padding(.bottom, 4)
                     }
@@ -124,7 +124,7 @@ struct DDReleaseNotesSheet: View {
                 }
                 if case .update = mode {
                     ToolbarItem(placement: .confirmationAction) {
-                        Button("去一键签更新") { onUpdate?(); dismiss() }.accessibilityIdentifier("whatsnew.update")
+                        Button("查看上游版本") { onUpdate?(); dismiss() }.accessibilityIdentifier("whatsnew.update")
                     }
                 }
             }

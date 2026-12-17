@@ -38,7 +38,6 @@ struct DYSettingsScreen: View {
     @AppStorage(DYVideoQuality.wifiKey) private var wifiQuality = DYVideoQuality.auto.rawValue
     @AppStorage(DYVideoQuality.cellularKey) private var cellularQuality = DYVideoQuality.auto.rawValue
     @State private var cacheBytes: Int64?
-    @State private var feedback = FCFeedbackStore.shared
     @ObservedObject private var notices = ODNoticeStore.shared
 
     private var accent: Color { theme.accent.color(for: scheme) }
@@ -269,22 +268,6 @@ struct DYSettingsScreen: View {
                 } header: { Text("存储") }
 
                 Section {
-                    NavigationLink { FCFeedbackScreen() } label: {
-                        DDSettingRow(icon: "exclamationmark.bubble.fill", tint: DDSettingTint.blue, title: "问题反馈", subtitle: "遇到 Bug 或有建议，告诉开发者") { EmptyView() }
-                    }
-                    .accessibilityIdentifier("settings.feedback")
-                    NavigationLink { FCMyFeedbackScreen() } label: {
-                        DDSettingRow(icon: "tray.full.fill", tint: DDSettingTint.blue, title: "我的反馈",
-                                     subtitle: feedback.unreadCount > 0 ? "有 \(feedback.unreadCount) 条新进度" : nil) {
-                            if feedback.unreadCount > 0 {
-                                Text("\(feedback.unreadCount)").font(.caption.weight(.bold).monospacedDigit()).foregroundStyle(.white)
-                                    .frame(minWidth: 20, minHeight: 20).background(accent, in: Capsule())
-                            } else if feedback.records.count > 0 {
-                                Text("\(feedback.records.count)").font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
-                            }
-                        }
-                    }
-                    .accessibilityIdentifier("settings.myFeedback")
                     NavigationLink { ODNoticesScreen(accent: accent) } label: {
                         DDSettingRow(icon: "bell.badge.fill", tint: DDSettingTint.blue, title: "通知",
                                      subtitle: notices.unread > 0 ? "有 \(notices.unread) 条新通知" : "新功能、使用教程") {
@@ -295,7 +278,7 @@ struct DYSettingsScreen: View {
                         }
                     }
                     .accessibilityIdentifier("settings.notices")
-                } header: { Text("反馈与通知") }
+                } header: { Text("通知") }
 
                 Section {
                     NavigationLink {
