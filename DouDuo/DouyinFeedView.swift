@@ -185,6 +185,13 @@ enum DYDiggEvaluator {
 // END DYDiggEvaluation
 
 struct DYComment: Identifiable, Decodable, Equatable {
+    /// 评论正文里的 @ 提及（来自接口 text_extra，type == 0）
+    struct Mention: Decodable, Equatable, Hashable {
+        let start: Int
+        let end: Int
+        let sec: String?
+        let uid: String?
+    }
     let id: String
     let text: String
     let name: String
@@ -209,6 +216,8 @@ struct DYComment: Identifiable, Decodable, Equatable {
     var replyTo: String? = nil
     /// 接口直接给的被回复者昵称（楼中楼回复他人时），目标没加载出来时兜底显示
     var replyToName: String? = nil
+    /// 评论正文里被 @ 的用户位置与标识（来自 text_extra），缺字段为空
+    var mentions: [Mention]? = nil
 }
 
 /// 评论里的一张图：缩略图用于列表，原图用于点开全屏
@@ -1548,6 +1557,15 @@ final class DouyinBridge: NSObject, ObservableObject, WKNavigationDelegate {
       return { thumb: st.u, full: an.u, w: s.width || st.w, h: s.height || st.h };
     };
     const ddStableID = v => typeof v === 'string' ? (v && v !== '0' ? v : null) : Number.isSafeInteger(v) && v > 0 ? String(v) : null;
+    const ddMentions = c => (Array.isArray(c.text_extra) ? c.text_extra : []).map(e => {
+      if (!e || (e.type != null && e.type !== 0) || e.hashtag_id || e.hashtag_name) return null;
+      const start = Number(e.start), end = Number(e.end);
+      if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || end <= start) return null;
+      const sec = (typeof e.sec_uid === 'string' && e.sec_uid) ? e.sec_uid
+        : (typeof e.sec_user_id === 'string' && e.sec_user_id) ? e.sec_user_id : null;
+      const uid = ddStableID(e.user_id);
+      return (sec || uid) ? { start, end, sec, uid } : null;
+    }).filter(Boolean);
     const ddCommentID = c => [c.cid, c.user && c.user.uid, c.reply_id, c.reply_to_reply_id].some(v => typeof v === 'number' && !Number.isSafeInteger(v)) ? '' : ddStableID(c.cid) || '';
     const one = c => ({
       id: ddCommentID(c), text: c.text || '', name: (c.user && c.user.nickname) || '', sec: (c.user && c.user.sec_uid) || null, avatar: c.user && first(c.user.avatar_thumb),
@@ -1556,7 +1574,8 @@ final class DouyinBridge: NSObject, ObservableObject, WKNavigationDelegate {
       parent: ddStableID(c.reply_id),
       uid: ddStableID(c.user && c.user.uid),
       replyTo: ddStableID(c.reply_to_reply_id),
-      replyToName: c.reply_to_username || null
+      replyToName: c.reply_to_username || null,
+      mentions: ddMentions(c)
     });
     // insert_ids 定位楼中楼时，那条回复挂在一级评论的 reply_comment 里
     const items = (d.comments || []).map(c => Object.assign(one(c), (ins && c.reply_comment && c.reply_comment.length) ? { pinned: c.reply_comment.map(r => Object.assign(one(r), { replies: 0 })) } : {}));
@@ -7048,8 +7067,7 @@ struct DYCommentPanel: View {
                 }
                 .foregroundStyle(.themeTextSecondary)
                 if !c.text.isEmpty {
-                    DYEmojiStore.shared.rich(translated[c.id] ?? c.text).font(.subheadline).foregroundStyle(.themeTextPrimary)
-                        .fixedSize(horizontal: false, vertical: true)
+                    commentTextView(c)
                     if translated[c.id] != nil {
                         Text("已翻译 · 长按查看原文").font(.caption2).foregroundStyle(.themeTextSecondary)
                             .accessibilityIdentifier("douyin.comment.translated")
@@ -7064,6 +7082,123 @@ struct DYCommentPanel: View {
             }
             Spacer(minLength: 4)
             if !DYPendingSend.isLocal(c.id) { commentDigg(c) }
+        }
+    }
+
+    private struct MentionSpan {
+        let range: Range<String.Index>
+        let mention: DYComment.Mention
+    }
+
+    /// 评论正文：原样保留内联表情图，未翻译且有 @ 提及元数据时把 @用户 标为可点击链接跳转主页。
+    @ViewBuilder
+    private func commentTextView(_ c: DYComment) -> some View {
+        let shown = translated[c.id] ?? c.text
+        let spans = (translated[c.id] == nil && openCommentAuthor != nil && !DYPendingSend.isLocal(c.id))
+            ? resolvedMentions(in: shown, raw: c.mentions ?? []) : []
+        if spans.isEmpty {
+            DYEmojiStore.shared.rich(shown).font(.subheadline).foregroundStyle(.themeTextPrimary)
+                .fixedSize(horizontal: false, vertical: true)
+        } else {
+            let color = theme.accent.color(for: scheme)
+            builtMentionText(shown, spans: spans, color: color)
+                .font(.subheadline)
+                .foregroundStyle(.themeTextPrimary)
+                .tint(color)
+                .fixedSize(horizontal: false, vertical: true)
+                .environment(\.openURL, OpenURLAction { url in
+                    guard url.scheme == "douduo", url.host == "comment-mention",
+                          let idx = Int(url.lastPathComponent), spans.indices.contains(idx) else {
+                        return .systemAction
+                    }
+                    let span = spans[idx]
+                    openMention(span.mention, label: String(shown[span.range]))
+                    return .handled
+                })
+        }
+    }
+
+    private func builtMentionText(_ s: String, spans: [MentionSpan], color: Color) -> Text {
+        var out = Text("")
+        var cur = s.startIndex
+        for (idx, span) in spans.enumerated() {
+            if cur < span.range.lowerBound {
+                out = out + DYEmojiStore.shared.rich(String(s[cur..<span.range.lowerBound]))
+            }
+            var link = AttributedString(String(s[span.range]))
+            link.foregroundColor = color
+            link.font = .subheadline.weight(.medium)
+            link.link = URL(string: "douduo://comment-mention/\(idx)")
+            out = out + Text(link)
+            cur = span.range.upperBound
+        }
+        if cur < s.endIndex {
+            out = out + DYEmojiStore.shared.rich(String(s[cur..<s.endIndex]))
+        }
+        return out
+    }
+
+    private func resolvedMentions(in s: String, raw: [DYComment.Mention]) -> [MentionSpan] {
+        let mapped = raw.compactMap { m -> MentionSpan? in
+            guard let r = mentionRange(in: s, start: m.start, end: m.end) else { return nil }
+            return MentionSpan(range: r, mention: m)
+        }.sorted { $0.range.lowerBound < $1.range.lowerBound }
+        var out: [MentionSpan] = []
+        for item in mapped {
+            if let last = out.last, item.range.lowerBound < last.range.upperBound { continue }
+            out.append(item)
+        }
+        return out
+    }
+
+    private func mentionRange(in s: String, start: Int, end: Int) -> Range<String.Index>? {
+        guard start >= 0, end > start else { return nil }
+        let utf16 = s.utf16
+        let picked: Range<String.Index>?
+        if end <= utf16.count,
+           let lo = utf16.index(utf16.startIndex, offsetBy: start, limitedBy: utf16.endIndex),
+           let hi = utf16.index(utf16.startIndex, offsetBy: end, limitedBy: utf16.endIndex),
+           let rLo = lo.samePosition(in: s), let rHi = hi.samePosition(in: s), rLo < rHi {
+            if s[rLo..<rHi].hasPrefix("@") {
+                picked = rLo..<rHi
+            } else if let sr = scalarRange(in: s, start: start, end: end), s[sr].hasPrefix("@") {
+                picked = sr
+            } else {
+                picked = rLo..<rHi
+            }
+        } else {
+            picked = scalarRange(in: s, start: start, end: end)
+        }
+        guard let r = picked else { return nil }
+        var hi = r.upperBound
+        while hi > r.lowerBound, s[s.index(before: hi)].isWhitespace { hi = s.index(before: hi) }
+        return hi > r.lowerBound ? r.lowerBound..<hi : nil
+    }
+
+    private func scalarRange(in s: String, start: Int, end: Int) -> Range<String.Index>? {
+        let us = s.unicodeScalars
+        guard end <= us.count,
+              let lo = us.index(us.startIndex, offsetBy: start, limitedBy: us.endIndex),
+              let hi = us.index(us.startIndex, offsetBy: end, limitedBy: us.endIndex),
+              let rLo = lo.samePosition(in: s), let rHi = hi.samePosition(in: s), rLo < rHi else { return nil }
+        return rLo..<rHi
+    }
+
+    private func openMention(_ mention: DYComment.Mention, label: String) {
+        guard let open = openCommentAuthor else { return }
+        let clean = (label.hasPrefix("@") ? String(label.dropFirst()) : label).trimmingCharacters(in: .whitespaces)
+        let author = DYAweme.Author(name: clean, avatar: nil, secUid: mention.sec, uid: mention.uid)
+        if let sec = mention.sec, !sec.isEmpty {
+            open(author)
+            return
+        }
+        guard let uid = mention.uid, !uid.isEmpty, !clean.isEmpty else { return }
+        Task {
+            if let resolved = await bridge.resolveAuthorSec(author) {
+                open(resolved)
+            } else {
+                sendErr = "暂时无法获取该用户主页"
+            }
         }
     }
 

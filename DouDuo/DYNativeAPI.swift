@@ -346,6 +346,16 @@ fileprivate struct DYRawURL: Decodable { let url_list: [String]?; let width: Dou
 fileprivate struct DYRawImage: Decodable { let origin_url: DYRawURL?; let medium_url: DYRawURL?; let thumb_url: DYRawURL?; let crop_url: DYRawURL? }
 fileprivate struct DYRawSticker: Decodable { let static_url: DYRawURL?; let animate_url: DYRawURL?; let width: Double?; let height: Double? }
 fileprivate struct DYRawUser: Decodable { let nickname: String?; let sec_uid: String?; let uid: DYFlexID?; let avatar_thumb: DYRawURL? }
+fileprivate struct DYRawTextExtra: Decodable {
+    let start: Int?
+    let end: Int?
+    let type: Int?
+    let sec_uid: String?
+    let sec_user_id: String?
+    let user_id: DYFlexID?
+    let hashtag_id: DYFlexID?
+    let hashtag_name: String?
+}
 
 /// 抖音的 id 有时是字符串、有时是数字；数字超出安全整数范围时视为无效（与网页脚本 ddStableID 口径一致）
 fileprivate struct DYFlexID: Decodable {
@@ -372,6 +382,7 @@ fileprivate struct DYRawComment: Decodable {
     let reply_id: DYFlexID?
     let reply_to_reply_id: DYFlexID?
     let reply_to_username: String?
+    let text_extra: [DYRawTextExtra]?
     let reply_comment: [DYRawComment]?
 
     private static func pick(_ o: DYRawURL?) -> (u: String, w: Double, h: Double)? {
@@ -390,12 +401,22 @@ fileprivate struct DYRawComment: Decodable {
             let an = Self.pick(s.animate_url) ?? st
             stk = DYCommentImage(thumb: st.u, full: an.u, w: s.width ?? st.w, h: s.height ?? st.h)
         }
+        let mentions: [DYComment.Mention] = (text_extra ?? []).compactMap { e in
+            guard (e.type == nil || e.type == 0),
+                  (e.hashtag_id?.value ?? "").isEmpty,
+                  (e.hashtag_name ?? "").isEmpty,
+                  let start = e.start, let end = e.end, start >= 0, end > start else { return nil }
+            let sec = [e.sec_uid, e.sec_user_id].compactMap { $0 }.first { !$0.isEmpty }
+            let uid = e.user_id?.value
+            guard sec != nil || uid != nil else { return nil }
+            return DYComment.Mention(start: start, end: end, sec: sec, uid: uid)
+        }
         return DYComment(id: cid?.value ?? "", text: text ?? "", name: user?.nickname ?? "",
                          avatar: user?.avatar_thumb?.url_list?.first, digg: digg_count ?? 0,
                          time: create_time ?? 0, replies: topLevel ? (reply_comment_total ?? 0) : 0, ip: ip_label,
                          sec: user?.sec_uid, userDigged: user_digged ?? 0, images: images, sticker: stk,
                          pinned: nil, parent: reply_id?.value, uid: user?.uid?.value, replyTo: reply_to_reply_id?.value,
-                         replyToName: reply_to_username)
+                         replyToName: reply_to_username, mentions: mentions)
     }
 }
 

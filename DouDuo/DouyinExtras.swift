@@ -681,9 +681,19 @@ extension DouyinBridge {
       const o = cmapImg(x.origin_url) || m;
       return m ? { thumb: m.u, full: o.u, w: o.w || m.w, h: o.h || m.h } : null;
     }).filter(Boolean);
+    const cmapStableID = v => typeof v === 'string' ? (v && v !== '0' ? v : null) : Number.isSafeInteger(v) && v > 0 ? String(v) : null;
+    const cmapMentions = c => (Array.isArray(c.text_extra) ? c.text_extra : []).map(e => {
+      if (!e || (e.type != null && e.type !== 0) || e.hashtag_id || e.hashtag_name) return null;
+      const start = Number(e.start), end = Number(e.end);
+      if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || end <= start) return null;
+      const sec = (typeof e.sec_uid === 'string' && e.sec_uid) ? e.sec_uid
+        : (typeof e.sec_user_id === 'string' && e.sec_user_id) ? e.sec_user_id : null;
+      const uid = cmapStableID(e.user_id);
+      return (sec || uid) ? { start, end, sec, uid } : null;
+    }).filter(Boolean);
     const cmap = c => c ? ({ id: typeof c.cid === 'string' ? c.cid : Number.isSafeInteger(c.cid) ? String(c.cid) : '', text: c.text || '', name: (c.user && c.user.nickname) || '', sec: (c.user && c.user.sec_uid) || null, avatar: c.user && first(c.user.avatar_thumb),
       digg: c.digg_count || 0, time: c.create_time || Math.floor(Date.now() / 1000), replies: 0, ip: c.ip_label || null,
-      images: cmapImages(c) }) : null;
+      images: cmapImages(c), mentions: cmapMentions(c) }) : null;
     """#
 
     // 网页版同款：params 放 app_name/enter_from，body 放 aweme_id/text（安全 SDK 会自动补签名头）
@@ -939,6 +949,15 @@ extension DouyinBridge {
       return { thumb: st.u, full: an.u, w: s.width || st.w, h: s.height || st.h };
     };
     const ddStableID = v => typeof v === 'string' ? (v && v !== '0' ? v : null) : Number.isSafeInteger(v) && v > 0 ? String(v) : null;
+    const ddMentions = c => (Array.isArray(c.text_extra) ? c.text_extra : []).map(e => {
+      if (!e || (e.type != null && e.type !== 0) || e.hashtag_id || e.hashtag_name) return null;
+      const start = Number(e.start), end = Number(e.end);
+      if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || end <= start) return null;
+      const sec = (typeof e.sec_uid === 'string' && e.sec_uid) ? e.sec_uid
+        : (typeof e.sec_user_id === 'string' && e.sec_user_id) ? e.sec_user_id : null;
+      const uid = ddStableID(e.user_id);
+      return (sec || uid) ? { start, end, sec, uid } : null;
+    }).filter(Boolean);
     const ddCommentID = c => [c.cid, c.user && c.user.uid, c.reply_id, c.reply_to_reply_id].some(v => typeof v === 'number' && !Number.isSafeInteger(v)) ? '' : ddStableID(c.cid) || '';
     const items = (d.comments || []).map(c => ({
       id: ddCommentID(c), text: c.text || '', name: (c.user && c.user.nickname) || '', sec: (c.user && c.user.sec_uid) || null, avatar: c.user && first(c.user.avatar_thumb),
@@ -947,7 +966,8 @@ extension DouyinBridge {
       uid: ddStableID(c.user && c.user.uid),
       parent: ddStableID(c.reply_id),
       replyTo: ddStableID(c.reply_to_reply_id),
-      replyToName: c.reply_to_username || null }));
+      replyToName: c.reply_to_username || null,
+      mentions: ddMentions(c) }));
     return JSON.stringify({ status: r.s, items, cursor: d.cursor || 0, hasMore: !!d.has_more, msg: null });
     """#
 }
@@ -1636,6 +1656,10 @@ struct DYListPlayer: View {
             }
         }
         // 左缘右滑返回上一层（博主主页 / 我的 / 搜索结果 / 消息里点开的视频）
+        .environment(\.dyOpenCommentAuthor, offlineLibrary ? nil : { a in
+            showComments = false
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { openAuthor(a) }
+        })
         .dyEdgeBack(enabled: searchSession == nil) { dismiss() }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(offlineLibrary ? "offline.library.content" : "douyin.list.player")
