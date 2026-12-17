@@ -1245,12 +1245,60 @@ enum DYSaver {
             }
             return
         }
-        guard let s = a.play, let u = URL(string: s) else { throw SaveError.noURL }
-        let data = try await download(u)
-        let file = FileManager.default.temporaryDirectory.appendingPathComponent("dd-\(a.id).mp4")
-        try data.write(to: file)
-        defer { try? FileManager.default.removeItem(at: file) }
-        try await saveVideo(file)
+        let urls = candidateVideoURLs(a)
+        guard !urls.isEmpty else { throw SaveError.noURL }
+        var lastError: Error = SaveError.noURL
+        for u in urls {
+            do {
+                let file = try await downloadToFile(u)
+                defer { try? FileManager.default.removeItem(at: file) }
+                try await saveVideo(file)
+                return
+            } catch {
+                if Task.isCancelled { throw error }
+                lastError = error
+            }
+        }
+        throw lastError
+    }
+
+    private static func candidateVideoURLs(_ a: DYAweme) -> [URL] {
+        var raw: [String?] = [a.play]
+        if let gears = a.gears {
+            for g in gears.sorted(by: { $0.res > $1.res }) { raw.append(g.url) }
+        }
+        raw += [a.playAlt, a.playSaver, a.playFast]
+        var seen = Set<String>()
+        return raw.compactMap { s in
+            guard let s, !s.isEmpty, seen.insert(s).inserted, let u = URL(string: s),
+                  let scheme = u.scheme?.lowercased(), scheme == "http" || scheme == "https" else { return nil }
+            return u
+        }
+    }
+
+    private static func downloadToFile(_ u: URL) async throws -> URL {
+        var r = URLRequest(url: u)
+        DYMedia.headers.forEach { r.setValue($1, forHTTPHeaderField: $0) }
+        let (tmp, resp) = try await URLSession.shared.download(for: r)
+        let fm = FileManager.default
+        do {
+            if let h = resp as? HTTPURLResponse {
+                if h.statusCode >= 400 { throw DYError.bad("下载失败 HTTP \(h.statusCode)") }
+                if let mime = h.mimeType?.lowercased(),
+                   mime.hasPrefix("text/") || mime.contains("html") || mime.contains("json") {
+                    throw DYError.bad("下载失败：返回非视频内容")
+                }
+            }
+            let size = ((try? fm.attributesOfItem(atPath: tmp.path)[.size]) as? NSNumber)?.int64Value ?? 0
+            guard size > 0 else { throw DYError.bad("下载失败：返回空文件") }
+            // PHPhotoLibrary 需要 .mp4 扩展名识别视频格式；UUID 避免并发/特殊字符冲突
+            let dest = fm.temporaryDirectory.appendingPathComponent("dd-\(UUID().uuidString).mp4")
+            try fm.moveItem(at: tmp, to: dest)
+            return dest
+        } catch {
+            try? fm.removeItem(at: tmp)
+            throw error
+        }
     }
 
     private static func saveVideo(_ file: URL) async throws {
