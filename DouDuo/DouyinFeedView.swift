@@ -7085,40 +7085,53 @@ struct DYCommentPanel: View {
         }
     }
 
-    private struct MentionSpan {
+    private struct CommentLinkSpan {
+        enum Kind {
+            case mention(DYComment.Mention)
+            case timestamp(Int)
+        }
         let range: Range<String.Index>
-        let mention: DYComment.Mention
+        let kind: Kind
     }
 
-    /// 评论正文：原样保留内联表情图，未翻译且有 @ 提及元数据时把 @用户 标为可点击链接跳转主页。
+    private static let timestampRegex = try? NSRegularExpression(
+        pattern: "(?<![0-9:：.])(\\d{1,2})[:：]([0-5]\\d)(?:[:：]([0-5]\\d))?(?![0-9:：.])"
+    )
+
+    /// 评论正文：原样保留内联表情图，把 @ 提及与合法视频时间戳标为可点击链接。
     @ViewBuilder
     private func commentTextView(_ c: DYComment) -> some View {
         let shown = translated[c.id] ?? c.text
-        let spans = (translated[c.id] == nil && openCommentAuthor != nil && !DYPendingSend.isLocal(c.id))
-            ? resolvedMentions(in: shown, raw: c.mentions ?? []) : []
+        let spans = resolvedLinks(in: shown, comment: c, isTranslated: translated[c.id] != nil)
         if spans.isEmpty {
             DYEmojiStore.shared.rich(shown).font(.subheadline).foregroundStyle(.themeTextPrimary)
                 .fixedSize(horizontal: false, vertical: true)
         } else {
             let color = theme.accent.color(for: scheme)
-            builtMentionText(shown, spans: spans, color: color)
+            builtLinkText(shown, spans: spans, color: color)
                 .font(.subheadline)
                 .foregroundStyle(.themeTextPrimary)
                 .tint(color)
                 .fixedSize(horizontal: false, vertical: true)
                 .environment(\.openURL, OpenURLAction { url in
-                    guard url.scheme == "douduo", url.host == "comment-mention",
+                    guard url.scheme == "douduo", url.host == "comment-link",
                           let idx = Int(url.lastPathComponent), spans.indices.contains(idx) else {
                         return .systemAction
                     }
                     let span = spans[idx]
-                    openMention(span.mention, label: String(shown[span.range]))
+                    let label = String(shown[span.range])
+                    switch span.kind {
+                    case .mention(let m):
+                        openMention(m, label: label)
+                    case .timestamp(let seconds):
+                        seekToTimestamp(seconds, label: label)
+                    }
                     return .handled
                 })
         }
     }
 
-    private func builtMentionText(_ s: String, spans: [MentionSpan], color: Color) -> Text {
+    private func builtLinkText(_ s: String, spans: [CommentLinkSpan], color: Color) -> Text {
         var out = Text("")
         var cur = s.startIndex
         for (idx, span) in spans.enumerated() {
@@ -7128,7 +7141,7 @@ struct DYCommentPanel: View {
             var link = AttributedString(String(s[span.range]))
             link.foregroundColor = color
             link.font = .subheadline.weight(.medium)
-            link.link = URL(string: "douduo://comment-mention/\(idx)")
+            link.link = URL(string: "douduo://comment-link/\(idx)")
             out = out + Text(link)
             cur = span.range.upperBound
         }
@@ -7138,17 +7151,49 @@ struct DYCommentPanel: View {
         return out
     }
 
-    private func resolvedMentions(in s: String, raw: [DYComment.Mention]) -> [MentionSpan] {
-        let mapped = raw.compactMap { m -> MentionSpan? in
-            guard let r = mentionRange(in: s, start: m.start, end: m.end) else { return nil }
-            return MentionSpan(range: r, mention: m)
-        }.sorted { $0.range.lowerBound < $1.range.lowerBound }
-        var out: [MentionSpan] = []
-        for item in mapped {
-            if let last = out.last, item.range.lowerBound < last.range.upperBound { continue }
-            out.append(item)
+    private func resolvedLinks(in s: String, comment c: DYComment, isTranslated: Bool) -> [CommentLinkSpan] {
+        guard !DYPendingSend.isLocal(c.id) else { return [] }
+        var out: [CommentLinkSpan] = []
+        if !isTranslated, openCommentAuthor != nil {
+            let mentions = (c.mentions ?? []).compactMap { m -> CommentLinkSpan? in
+                guard let r = mentionRange(in: s, start: m.start, end: m.end) else { return nil }
+                return CommentLinkSpan(range: r, kind: .mention(m))
+            }.sorted { $0.range.lowerBound < $1.range.lowerBound }
+            for item in mentions {
+                if let last = out.last, item.range.lowerBound < last.range.upperBound { continue }
+                out.append(item)
+            }
         }
-        return out
+        if aweme.images.isEmpty, aweme.duration.isFinite, aweme.duration > 1,
+           let regex = Self.timestampRegex {
+            let nsRange = NSRange(s.startIndex..<s.endIndex, in: s)
+            for match in regex.matches(in: s, range: nsRange) {
+                guard let full = Range(match.range, in: s),
+                      let r1 = Range(match.range(at: 1), in: s), let a = Int(s[r1]),
+                      let r2 = Range(match.range(at: 2), in: s), let b = Int(s[r2]) else { continue }
+                let seconds: Int
+                if match.range(at: 3).location != NSNotFound,
+                   let r3 = Range(match.range(at: 3), in: s), let sec = Int(s[r3]) {
+                    seconds = a * 3600 + b * 60 + sec
+                } else {
+                    guard a < 60 else { continue }
+                    seconds = a * 60 + b
+                }
+                guard seconds >= 0, Double(seconds) < aweme.duration else { continue }
+                // 优先让位给 @ 提及区间，避免截断昵称
+                if out.contains(where: { full.lowerBound < $0.range.upperBound && full.upperBound > $0.range.lowerBound }) { continue }
+                out.append(CommentLinkSpan(range: full, kind: .timestamp(seconds)))
+            }
+        }
+        return out.sorted { $0.range.lowerBound < $1.range.lowerBound }
+    }
+
+    private func seekToTimestamp(_ seconds: Int, label: String) {
+        if sheetExpand?.isExpanded == true { sheetExpand?.toggle() }
+        NotificationCenter.default.post(name: .dySeekVideo, object: nil,
+                                        userInfo: ["id": aweme.id, "seconds": Double(seconds)])
+        let shown = label.replacingOccurrences(of: "：", with: ":")
+        DYActionHUD.show("已跳转到 \(shown)", icon: "clock")
     }
 
     private func mentionRange(in s: String, start: Int, end: Int) -> Range<String.Index>? {
