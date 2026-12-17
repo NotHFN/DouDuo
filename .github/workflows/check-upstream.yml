@@ -1,0 +1,93 @@
+name: Check upstream updates
+
+# 每日检查上游 81199000/DouDuo 是否发布了新 Release；
+# 若有新版本且尚未建过提醒 Issue，则在当前 Fork 自动提一条提醒。
+# 注：GitHub Actions 定时任务仅在仓库默认分支生效（NotHFN/DouDuo 默认分支为 custom，main 保持纯净上游镜像）。
+
+on:
+  schedule:
+    - cron: '23 1 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: project.yml
+
+      - name: 检查上游最新版本
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          UPSTREAM_REPO: 81199000/DouDuo
+        run: |
+          set -euo pipefail
+          LOCAL_VER=$(python3 -c '
+          import re
+          from pathlib import Path
+          s = Path("project.yml").read_text(encoding="utf-8")
+          print(re.search(r"^\s*MARKETING_VERSION:\s*\"?([^\"\s]+)\"?", s, re.M).group(1))
+          ')
+          echo "Local MARKETING_VERSION: v${LOCAL_VER}"
+
+          RELEASE_JSON=$(gh api "repos/${UPSTREAM_REPO}/releases/latest")
+          read -r LATEST_TAG RELEASE_URL PUBLISHED_AT < <(python3 -c '
+          import json, sys
+          d = json.loads(sys.argv[1])
+          print(d["tag_name"], d["html_url"], d.get("published_at", ""))
+          ' "$RELEASE_JSON")
+          echo "Upstream latest release: ${LATEST_TAG} (${PUBLISHED_AT}) ${RELEASE_URL}"
+
+          if [ "${LATEST_TAG}" = "v${LOCAL_VER}" ]; then
+            echo "Already on latest upstream release ${LATEST_TAG}."
+            exit 0
+          fi
+
+          # 同时跳过已比上游更新的情况（按数字段比较）
+          IS_NEWER=$(python3 -c '
+          import re, sys
+          def parts(s):
+              s = s.lstrip("v")
+              return [int(x) for x in re.findall(r"\d+", s)[:3]]
+          a, b = parts(sys.argv[1]), parts(sys.argv[2])
+          print("1" if a > b else "0")
+          ' "$LATEST_TAG" "$LOCAL_VER")
+          if [ "$IS_NEWER" != "1" ]; then
+            echo "Upstream ${LATEST_TAG} is not newer than local v${LOCAL_VER}."
+            exit 0
+          fi
+
+          TITLE="上游新版本：${LATEST_TAG}"
+          EXISTING=$(gh issue list --repo "${GITHUB_REPOSITORY}" --state all --limit 100 --json title | python3 -c '
+          import json, sys
+          t = sys.argv[1]
+          print(sum(1 for x in json.load(sys.stdin) if x.get("title") == t))
+          ' "$TITLE")
+          if [ "${EXISTING}" -gt 0 ]; then
+            echo "Reminder issue already exists for ${LATEST_TAG}, skipping."
+            exit 0
+          fi
+
+          BODY=$(cat <<EOF
+          上游 **${UPSTREAM_REPO}** 已发布新版本 **${LATEST_TAG}**（发布时间：${PUBLISHED_AT}）。
+
+          - 当前 Fork 基线：\`v${LOCAL_VER}\`
+          - 上游发布页：${RELEASE_URL}
+
+          ### 本地同步与重编参考命令
+          \`\`\`bash
+          git fetch upstream
+          git checkout main && git merge --ff-only upstream/main && git push origin main
+          git checkout custom && git rebase upstream/main
+          git push --force-with-lease origin custom
+          gh workflow run "Build unsigned IPA" --ref custom
+          \`\`\`
+          EOF
+          )
+          gh issue create --repo "${GITHUB_REPOSITORY}" --title "$TITLE" --body "$BODY"
