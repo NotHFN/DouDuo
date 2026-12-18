@@ -659,6 +659,11 @@ struct PlayerPage: View {
     }
 
     var body: some View {
+        playerBody
+            .onReceive(NotificationCenter.default.publisher(for: .dySeekVideo)) { handleSeekNotification($0) }
+    }
+
+    private var playerBody: some View {
         let offlinePosition = isActive && firstFrame && playingLocalFile ? offlineContext?.position : nil
         let _ = (pageLife.onEnded = onEnded)
         ZStack {
@@ -959,7 +964,6 @@ struct PlayerPage: View {
         }
         // 出声权（分页器统一交接，见 DDAudioFloor）：撤权立刻断声；回弹 / 提交后再按当前状态还声
         .onReceive(NotificationCenter.default.publisher(for: DYPagingDelegate.prestart)) { prestart($0) }
-        .onReceive(NotificationCenter.default.publisher(for: .dySeekVideo)) { handleSeekNotification($0) }
         .onReceive(NotificationCenter.default.publisher(for: DDAudioFloor.changed)) { note in
             applyAudioFloor(phase: note.userInfo?["phase"] as? String, to: note.userInfo?["to"] as? String)
         }
