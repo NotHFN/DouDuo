@@ -39,10 +39,12 @@ protocol DYRecommendFeedHost: View {
     var showComments: Bool { get nonmutating set }
     var noticeUnread: Int { get nonmutating set }
     var searchSession: DYSearchSession? { get nonmutating set }
+    var followCurrentItem: DYAweme? { get }
 }
 
 @MainActor
 extension DYRecommendFeedHost {
+    var followCurrentItem: DYAweme? { nil }
     /// 用户点了频道（关注 / 推荐 / 直播）。四种界面的频道入口都走这里：
     /// 默认的顶栏、简洁 / 极简的模块菜单、经典的顶部频道栏。
     /// 点**已选中的「推荐」= 刷新推荐**；其它情况交给各界面自己的 `switchTab`（经典有跟手切换动画）。
@@ -439,7 +441,14 @@ extension DYRecommendFeedHost {
     }
 
     func openSearch() {
-        let current = currentID.flatMap { id in feed.items.first { $0.id == id } }
+        let current: DYAweme?
+        if tab == .follow {
+            current = followCurrentItem
+        } else if tab == .recommend {
+            current = currentID.flatMap { id in feed.items.first { $0.id == id } }.flatMap { $0.live == nil ? $0 : nil }
+        } else {
+            current = nil
+        }
         DYSearchSession.transition { showComments = false; searchSession = DYSearchSession(context: current) }
     }
 

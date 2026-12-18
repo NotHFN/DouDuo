@@ -2402,6 +2402,9 @@ struct DYSearchScreen: View {
                             FlowTags(tags: historyExpanded ? history : Array(history.prefix(Self.historyFold))) { w in state.keyword = w; run(w) }
                                 .padding(.horizontal, 16)
                         }
+                        if !state.related.isEmpty && (state.suggestions.isEmpty || state.keyword.isEmpty) {
+                            relatedSection
+                        }
                         if !state.hot.isEmpty && (state.suggestions.isEmpty || state.keyword.isEmpty) {
                             hotSection
                         }
@@ -2412,11 +2415,12 @@ struct DYSearchScreen: View {
         }
         .background(Color.ddBackground.ignoresSafeArea())
         .task {
-            // 按点搜索时那条视频猜要搜的词（抖音给这条视频的相关搜索第一个），只放进搜索框当暗字
+            // 按点搜索时那条视频拉相关搜索词：首词放进搜索框当暗字，其余一并在下方「相关搜索」展示
             guard state.hint == nil, state.initialQuery.isEmpty, let item = state.context else { return }
             let words = await bridge.relatedSearch(for: item)
-            guard !Task.isCancelled, let first = words.first else { return }
-            state.hint = first
+            guard !Task.isCancelled else { return }
+            state.related = words
+            if let first = words.first { state.hint = first }
             DYLiveModel.log("DDSEARCHHINT \(item.id.suffix(6)) n=\(words.count)")
         }
         .task {
@@ -2587,6 +2591,40 @@ struct DYSearchScreen: View {
         }
         state.model = m
         Task { await m.loadMore() }
+    }
+
+    private var relatedSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("相关搜索").font(.subheadline.weight(.semibold)).foregroundStyle(Color.primary)
+                .padding(.top, 20)
+            LazyVGrid(columns: [
+                GridItem(.flexible(), spacing: 16, alignment: .leading),
+                GridItem(.flexible(), spacing: 16, alignment: .leading)
+            ], alignment: .leading, spacing: 10) {
+                ForEach(Array(state.related.enumerated()), id: \.offset) { idx, word in
+                    Button { state.keyword = word; run(word) } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "magnifyingglass")
+                                .font(.caption)
+                                .foregroundStyle(Color.primary.opacity(0.45))
+                            Text(word)
+                                .font(.subheadline)
+                                .foregroundStyle(Color.primary)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                        }
+                        .padding(.vertical, 2)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("douyin.search.related.\(idx)")
+                }
+            }
+        }
+        .padding(.horizontal, 16)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("douyin.search.related")
     }
 
     private var hotSection: some View {
@@ -4026,6 +4064,11 @@ final class DYPagedModelHolder: ObservableObject {
         sub = n.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }
         m = n
         return n
+    }
+
+    func item(id: String?) -> DYAweme? {
+        guard let id else { return nil }
+        return m?.items.first { $0.id == id }
     }
 
     func resetModel() {

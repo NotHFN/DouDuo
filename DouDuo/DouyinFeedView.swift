@@ -2193,6 +2193,7 @@ struct DYUpstreamFeedScreen: DYRecommendFeedHost {
     /// 关注流列表与当前条留在屏幕上：切回关注页直接复用，不再每次重建、重新拉第一页。
     @StateObject private var followList = DYPagedModelHolder()
     @State private var followCurrentID: String?
+    var followCurrentItem: DYAweme? { followList.item(id: followCurrentID) }
     /// 半折叠/合屏：顶栏要整体左移躲开前摄挖孔，间距也收紧（默认模式用）
     @State private var topNudge: CGFloat = 0
     /// 默认模式顶栏的垂直位置：
@@ -3956,6 +3957,7 @@ struct DYClassicFeedScreen: DYRecommendFeedHost {
     @State private var restoredTabPauseApplied = false
     @StateObject private var followList = DYPagedModelHolder()
     @State private var followCurrentID: String?
+    var followCurrentItem: DYAweme? { followList.item(id: followCurrentID) }
     private var showMessages: Bool {
         get { mainTab == .messages }
         nonmutating set { mainTab = newValue ? .messages : .home }

@@ -21,9 +21,10 @@ final class DYSearchSession: Identifiable {
     var users: DYSearchPager<DYSearchUser>?
     var lives: DYSearchPager<DYLiveRoom>?
     var videos: DYPagedModel?
-    /// 点搜索时正在看的视频：拿它的「相关搜索」词当搜索框暗字，直接点搜索就搜这个词
+    /// 点搜索时正在看的视频：首词放进搜索框当暗字，全部词在搜索页「相关搜索」展示
     let context: DYAweme?
     var hint: String?
+    var related: [String] = []
 
     init(query: String = "", context: DYAweme? = nil) { initialQuery = query; self.context = context }
 
