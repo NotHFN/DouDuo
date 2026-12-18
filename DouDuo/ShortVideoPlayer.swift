@@ -596,6 +596,13 @@ struct PlayerPage: View {
     @State private var pageLife = PageLife()
     @AppStorage(DYLetterboxFill.key) private var letterboxBlur = DYLetterboxFill.defaultOn
     @State private var videoScale: CGFloat = 1
+    @State private var videoOffset: CGSize = .zero
+    @State private var pinchActive = false
+    @State private var pinchBaseScale: CGFloat = 1
+    @State private var pinchBaseOffset: CGSize = .zero
+    @State private var pinchAnchor: CGPoint = .zero
+    private static let maxZoomScale: CGFloat = 4.0
+    private var isZoomed: Bool { videoScale > DYVideoFit.releasedScale + 0.01 }
     @Environment(\.dyUsesClassicVideoLayout) private var usesClassicVideoLayout
     @Environment(\.dyCommentVideoFrame) private var commentVideoFrame
     @Environment(\.accessibilityReduceMotion) private var commentReduceMotion
@@ -659,13 +666,15 @@ struct PlayerPage: View {
     }
 
     var body: some View {
+        let _ = (pageLife.onEnded = onEnded)
         playerBody
+            .modifier(DDClipIf(on: isZoomed))
+            .onChange(of: showsVideoAboveComments) { _, lifted in if lifted { resetZoom() } }
             .onReceive(NotificationCenter.default.publisher(for: .dySeekVideo)) { handleSeekNotification($0) }
     }
 
     private var playerBody: some View {
         let offlinePosition = isActive && firstFrame && playingLocalFile ? offlineContext?.position : nil
-        let _ = (pageLife.onEnded = onEnded)
         return ZStack {
             // 视频画面区出画前与留边一律纯黑，不随亮色外观变白
             Color.black
@@ -692,7 +701,8 @@ struct PlayerPage: View {
                                     .frame(width: fitted.width, height: fitted.height)
                                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                             })
-                            .scaleEffect(showsVideoAboveComments ? 1 : videoScale)
+                            .modifier(DDVideoZoom(scale: showsVideoAboveComments ? 1 : videoScale,
+                                                  offset: showsVideoAboveComments ? .zero : videoOffset))
                             .modifier(DYClosedPortraitAlignment(viewport: geometry.size,
                                                                videoAspect: videoAspect, fills: fillsVideoPlane,
                                                                raisesFit: !showsVideoAboveComments))
@@ -724,7 +734,8 @@ struct PlayerPage: View {
                             .position(x: geometry.size.width / 2, y: geometry.size.height / 2)
                     }
                     })
-                    .scaleEffect(showsVideoAboveComments ? 1 : videoScale)
+                    .modifier(DDVideoZoom(scale: showsVideoAboveComments ? 1 : videoScale,
+                                          offset: showsVideoAboveComments ? .zero : videoOffset))
                     .allowsHitTesting(false)
                         // 仅系统铰链 closed 时左贴边；展开、半折、分屏均保持原来的居中。
                         .modifier(DYClosedPortraitAlignment(viewport: outer.size,
@@ -781,6 +792,9 @@ struct PlayerPage: View {
                 if isActive, !cleanScreen, !seeking, canControlPlayback, player != nil || vlc != nil,
                    lockedBoost || rateOverride != nil {
                     speedButton.opacity(rateBoost ? 0 : 1)
+                }
+                if isActive, !seeking, !showsVideoAboveComments, isZoomed {
+                    zoomResetButton.opacity(rateBoost ? 0 : 1)
                 }
             }
             // Duo 上 66pt 正好在顶栏下面；其他手机的顶栏让到了安全区下沿，角标跟着往下让
@@ -864,6 +878,7 @@ struct PlayerPage: View {
             releaseTouchpad()
             DDScreenAwake.set(playbackID, awake: false)
             DYPlaybackVisibility.shared.report(playbackID, active: false, userPaused: false)
+            DYVideoZoomState.set(false, owner: playbackID)
             if playbackIsActive { DYLiveModel.log("DDB13 disappear \(id.suffix(6)) at=\(String(format: "%.2f", DDNowPlaying.time))") }
             DDNowPlaying.release(playbackID, whilePlaying: playbackIsActive)
             playbackIsActive = false
@@ -996,7 +1011,7 @@ struct PlayerPage: View {
                 vlcDeadline?.cancel()
                 vlcDeadline = nil
             }
-            if !active { lockedBoost = false; rateOverride = nil; videoScale = DYVideoFit.releasedScale }   // 滑走就解锁：只锁「当前这条」
+            if !active { lockedBoost = false; rateOverride = nil; resetZoom() }   // 滑走就解锁：只锁「当前这条」
             if active { bindRemote() }
             // Returning from a search result is not a request to play a video
             // the user paused before opening search.
@@ -1290,18 +1305,104 @@ struct PlayerPage: View {
             } : nil,
             onHorizontalDrag: onHorizontalDrag,
             onHorizontalDragEnd: onHorizontalDragEnd,
-            onPinchChanged: { scale in
-                videoScale = min(1.2, max(0.8, scale))
-            },
-            onPinchEnded: { scale in
-                // 用识别器的最终 scale 提交全局铺满偏好，松手后缩放回到 1。
-                DYVideoFit.applyPinchEnd(magnitude: scale, endedNormally: true, notify: onFillWidthChange)
-                withAnimation(.snappy(duration: 0.22)) { videoScale = DYVideoFit.releasedScale }
-            },
-            onPinchCancelled: {
-                withAnimation(.snappy(duration: 0.22)) { videoScale = DYVideoFit.releasedScale }
-            }
+            isZoomed: isZoomed,
+            onPinchBegan: { center, bounds in beginPinch(center: center, bounds: bounds) },
+            onPinchChanged: { relScale, center, bounds in changePinch(relScale: relScale, center: center, bounds: bounds) },
+            onPinchEnded: { scale in endPinch(finalScale: scale) },
+            onPinchCancelled: { cancelPinch() }
         )
+    }
+
+    private var zoomResetButton: some View {
+        let label = String(format: "%.1f×", videoScale)
+        return Button {
+            withAnimation(.snappy(duration: 0.22)) { resetZoom() }
+        } label: {
+            Label("\(label) 还原", systemImage: "arrow.down.right.and.arrow.up.left")
+                .font(.caption.weight(.bold)).monospacedDigit()
+                .foregroundStyle(.white)
+                .padding(.horizontal, 10)
+                .frame(minHeight: 32)
+                .background(.black.opacity(0.45), in: .capsule)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("还原缩放 \(label)")
+        .accessibilityIdentifier("douyin.zoom.reset")
+    }
+
+    private func resetZoom() {
+        pinchActive = false
+        videoScale = DYVideoFit.releasedScale
+        videoOffset = .zero
+        DYVideoZoomState.set(false, owner: playbackID)
+    }
+
+    private func zoomVerticalBias(container: CGSize, fitted: CGSize) -> CGFloat {
+        guard !DYDuoMetrics.isDuoHardware, !showsVideoAboveComments else { return 0 }
+        return DYVideoFit.fitVerticalBias(viewport: container, fitted: fitted, isDuo: false)
+    }
+
+    private func clampedZoomOffset(_ raw: CGSize, scale: CGFloat, container: CGSize) -> CGSize {
+        guard scale > 1.001, container.width > 1, container.height > 1 else { return .zero }
+        let fitted = DYVideoFit.contentSize(container: container, videoAspect: videoAspect, fillWidth: fillsVideoPlane)
+        let maxX = max(0, (fitted.width * scale - container.width) / 2)
+        let bias = zoomVerticalBias(container: container, fitted: fitted)
+        let limitY = abs(fitted.height * scale - container.height) / 2
+        let targetY = fitted.height * scale > container.height ? raw.height : 0
+        let clampedY = min(limitY - bias, max(-limitY - bias, targetY))
+        return CGSize(width: min(maxX, max(-maxX, raw.width)), height: clampedY)
+    }
+
+    private func beginPinch(center: CGPoint, bounds: CGSize) {
+        pinchActive = true
+        pinchBaseScale = videoScale
+        pinchBaseOffset = videoOffset
+        let fitted = DYVideoFit.contentSize(container: bounds, videoAspect: videoAspect, fillWidth: fillsVideoPlane)
+        let bias = zoomVerticalBias(container: bounds, fitted: fitted)
+        pinchAnchor = CGPoint(x: center.x - bounds.width / 2, y: center.y - (bounds.height / 2 + bias))
+        DYVideoZoomState.set(isActive, owner: playbackID)
+    }
+
+    private func changePinch(relScale: CGFloat, center: CGPoint, bounds: CGSize) {
+        let nextScale = min(Self.maxZoomScale, max(0.8, pinchBaseScale * relScale))
+        videoScale = nextScale
+        if nextScale <= 1.001 {
+            videoOffset = .zero
+        } else {
+            let fitted = DYVideoFit.contentSize(container: bounds, videoAspect: videoAspect, fillWidth: fillsVideoPlane)
+            let bias = zoomVerticalBias(container: bounds, fitted: fitted)
+            let a1 = CGPoint(x: center.x - bounds.width / 2, y: center.y - (bounds.height / 2 + bias))
+            let ratio = nextScale / max(pinchBaseScale, 0.01)
+            let raw = CGSize(width: a1.x - ratio * (pinchAnchor.x - pinchBaseOffset.width),
+                             height: a1.y - ratio * (pinchAnchor.y - pinchBaseOffset.height))
+            videoOffset = clampedZoomOffset(raw, scale: nextScale, container: bounds)
+        }
+        DYVideoZoomState.set(isActive && (pinchActive || nextScale > DYVideoFit.releasedScale + 0.01), owner: playbackID)
+    }
+
+    private func endPinch(finalScale: CGFloat) {
+        pinchActive = false
+        if videoScale > DYVideoFit.pinchFillAbove {
+            DYVideoZoomState.set(isActive, owner: playbackID)
+            return
+        }
+        let startedNormal = pinchBaseScale <= DYVideoFit.releasedScale + 0.01
+        if startedNormal, finalScale < DYVideoFit.pinchFitBelow {
+            DYVideoFit.applyPinchEnd(magnitude: finalScale, endedNormally: true, notify: onFillWidthChange)
+        }
+        withAnimation(.snappy(duration: 0.22)) { resetZoom() }
+    }
+
+    private func cancelPinch() {
+        pinchActive = false
+        let scale = pinchBaseScale
+        let offset = pinchBaseOffset
+        withAnimation(.snappy(duration: 0.22)) {
+            videoScale = scale
+            videoOffset = offset
+            DYVideoZoomState.set(isActive && scale > DYVideoFit.releasedScale + 0.01, owner: playbackID)
+        }
     }
 
     @ViewBuilder private func playbackBadge(offlinePosition: Int?) -> some View {
@@ -2904,5 +3005,16 @@ struct DDOptionalMask<M: View>: ViewModifier {
     @ViewBuilder let mask: () -> M
     func body(content: Content) -> some View {
         if on { content.mask { mask() } } else { content }
+    }
+}
+
+/// 合并缩放与平移为单个 modifier，避免拉长 PlayerPage.playerBody 的类型推断链。
+private struct DDVideoZoom: ViewModifier {
+    let scale: CGFloat
+    let offset: CGSize
+    func body(content: Content) -> some View {
+        content
+            .scaleEffect(scale)
+            .offset(offset)
     }
 }

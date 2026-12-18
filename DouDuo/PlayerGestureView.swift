@@ -30,11 +30,15 @@ struct PlayerGestureView: UIViewRepresentable {
     /// 松手：(位移, 预测落点, 宽度, 是否取消)
     var onHorizontalDragEnd: ((CGFloat, CGFloat, CGFloat, Bool) -> Void)? = nil
 
-    var onPinchBegan: () -> Void = {}
-    var onPinchChanged: (CGFloat) -> Void = { _ in }
+    /// 当前画面已处于放大状态时跳过 18pt 捏合闸门，允许双指直接平稳平移
+    var isZoomed: Bool = false
+    /// 捏合 / 双指平移真正生效时回调：(两指中心, 视图尺寸)
+    var onPinchBegan: (CGPoint, CGSize) -> Void = { _, _ in }
+    /// (相对生效时刻的缩放比, 两指中心, 视图尺寸)
+    var onPinchChanged: (CGFloat, CGPoint, CGSize) -> Void = { _, _, _ in }
     /// 正常松手：参数是识别器的最终 scale，不读可能还没刷新的 SwiftUI state。
     var onPinchEnded: (CGFloat) -> Void = { _ in }
-    /// 取消或失败只收回临时缩放，不改铺满偏好。
+    /// 取消或失败只收回本次临时缩放，不改铺满偏好。
     var onPinchCancelled: () -> Void = {}
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
@@ -108,6 +112,7 @@ struct PlayerGestureView: UIViewRepresentable {
         /// 捏合画面跟手的闸门：两指先得「真在捏」（间距变化够大、整体没怎么平移）才缩放画面。
         /// 双指上下左右滑时两指间距也会抖一点，不设闸画面会跟着缩一下再弹回（闪一下）。
         private var pinchStart: CGPoint = .zero
+        private var pinchStartScale: CGFloat = 1
         private var pinchLive = false
         private var pinchSwipeLike = false
         init(_ p: PlayerGestureView) { parent = p }
@@ -180,26 +185,43 @@ struct PlayerGestureView: UIViewRepresentable {
                     scroll.panGestureRecognizer.isEnabled = false
                     frozenScroll = scroll
                 }
-                pinchStart = gesture.location(in: view)
+                let c = gesture.location(in: view)
+                pinchStart = c
+                pinchStartScale = 1
                 pinchLive = false; pinchSwipeLike = false
-                parent.onPinchBegan()
-            case .changed:
-                guard !pinchSwipeLike else { return }
-                if !pinchLive {
-                    let c = gesture.location(in: view)
-                    let moved = hypot(c.x - pinchStart.x, c.y - pinchStart.y)
-                    let squeeze = abs(gesture.scale - 1)
-                    // 整体平移比间距变化明显 → 是双指滑，不是捏合：这次手势画面一直不动
-                    if moved >= 18, squeeze < 0.12 { pinchSwipeLike = true; return }
-                    guard squeeze >= 0.06 else { return }
+                if parent.isZoomed, gesture.numberOfTouches >= 2, let v = view {
                     pinchLive = true
+                    pinchStartScale = max(gesture.scale, 0.01)
+                    parent.onPinchBegan(c, v.bounds.size)
                 }
-                parent.onPinchChanged(gesture.scale)
+            case .changed:
+                guard !pinchSwipeLike, let v = view else { return }
+                // 松手瞬间只剩一根手指时 location 会跳变，忽略该帧避免画面瞬移
+                guard gesture.numberOfTouches >= 2 else { return }
+                let c = gesture.location(in: v)
+                if !pinchLive {
+                    if !parent.isZoomed {
+                        let moved = hypot(c.x - pinchStart.x, c.y - pinchStart.y)
+                        let squeeze = abs(gesture.scale - 1)
+                        // 整体平移比间距变化明显 → 是双指滑，不是捏合：这次手势画面一直不动
+                        if moved >= 18, squeeze < 0.12 { pinchSwipeLike = true; return }
+                        guard squeeze >= 0.06 else { return }
+                    }
+                    pinchLive = true
+                    pinchStart = c
+                    pinchStartScale = max(gesture.scale, 0.01)
+                    parent.onPinchBegan(c, v.bounds.size)
+                }
+                parent.onPinchChanged(gesture.scale / max(pinchStartScale, 0.01), c, v.bounds.size)
             case .ended:
-                if pinchLive { parent.onPinchEnded(gesture.scale) } else { parent.onPinchCancelled() }
+                let wasLive = pinchLive
+                pinchLive = false; pinchSwipeLike = false
+                if wasLive { parent.onPinchEnded(gesture.scale) }
                 restoreAfterPinch()
             case .cancelled, .failed:
-                parent.onPinchCancelled()
+                let wasLive = pinchLive
+                pinchLive = false; pinchSwipeLike = false
+                if wasLive { parent.onPinchCancelled() }
                 restoreAfterPinch()
             default: break
             }

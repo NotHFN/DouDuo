@@ -1,6 +1,17 @@
 import SwiftUI
 import UIKit
 
+/// 当前是否有活跃视频处于双指缩放 / 放大状态（按播放器实例 ID 登记，避免切页回收时误清）。
+/// 放大期间暂停窗口级双指滑动，让两指拖动可以平稳平移画面而不误触发切页 / 开主页。
+@MainActor enum DYVideoZoomState {
+    private static var owner: UUID?
+    static var isZoomed: Bool { owner != nil }
+    static func set(_ zoomed: Bool, owner id: UUID) {
+        if zoomed { owner = id }
+        else if owner == id { owner = nil }
+    }
+}
+
 // MARK: - 双指滑动（窗口级）
 //
 // 为什么挂在窗口上：首页的视频、关注流、直播列表、作者主页各有自己的手势和滚动，
@@ -92,12 +103,14 @@ struct DYTwoFingerSwipeInstaller: UIViewRepresentable {
                 // 两根手指一落下就不可能是翻页：先把翻页 / 单指拖动停掉（捏合还留着），视频不被带着走
                 cancelCompetitors(of: g, pinch: false)
             case .changed:
-                guard !claimed, DYTwoFingerSwipe.claims(translation: g.translation(in: v), spreadRatio: ratio(g)) else { return }
+                guard !claimed, !DYVideoZoomState.isZoomed,
+                      DYTwoFingerSwipe.claims(translation: g.translation(in: v), spreadRatio: ratio(g)) else { return }
                 claimed = true
                 cancelCompetitors(of: g)
             case .ended:
                 defer { claimed = false; startSpread = 0 }
-                guard let dir = DYTwoFingerSwipe.direction(translation: g.translation(in: v), velocity: g.velocity(in: v),
+                guard !DYVideoZoomState.isZoomed,
+                      let dir = DYTwoFingerSwipe.direction(translation: g.translation(in: v), velocity: g.velocity(in: v),
                                                            spreadRatio: claimed ? 1 : ratio(g)) else { return }
                 if !claimed { cancelCompetitors(of: g) }
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
@@ -133,7 +146,7 @@ struct DYTwoFingerSwipeInstaller: UIViewRepresentable {
             return (0..<g.numberOfTouches).compactMap { w.hitTest(g.location(ofTouch: $0, in: w), with: nil) }
         }
 
-        func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool { enabled }
+        func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool { enabled && !DYVideoZoomState.isZoomed }
 
         func gestureRecognizer(_ g: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
     }
