@@ -6,33 +6,156 @@ extension EnvironmentValues {
     @Entry var dyExpandedCaptionID: String? = nil
 }
 
-private enum DYCaptionText {
+enum DYCaptionText {
     static let basePointSize = 15.0
     static let expandURL = URL(string: "douduo://expand-caption")!
     static let actionURL = URL(string: "douduo://expand-caption?action=toggle")!
     static let expandSuffix = "\u{2060}…\u{00a0}展\u{2060}开"
 
-    static func styled(_ text: String, hashtags: [String], foreground: Color, link: URL? = nil,
-                       canSearch: Bool, pointSize: CGFloat) -> AttributedString {
+    struct MentionSpan {
+        let mention: DYAweme.Mention
+        let range: Range<String.Index>
+    }
+
+    static func mentionURL(for index: Int) -> URL? {
+        URL(string: "douduo://caption-mention/\(index)")
+    }
+
+    static func mentionIndex(from url: URL) -> Int? {
+        guard url.scheme == "douduo", url.host == "caption-mention" else { return nil }
+        return Int(url.lastPathComponent)
+    }
+
+    private static func isMentionPrefix(_ sub: Substring) -> Bool {
+        sub.hasPrefix("@") || sub.hasPrefix("＠")
+    }
+
+    private static func scalarRange(in s: String, start: Int, end: Int) -> Range<String.Index>? {
+        let us = s.unicodeScalars
+        guard end <= us.count,
+              let lo = us.index(us.startIndex, offsetBy: start, limitedBy: us.endIndex),
+              let hi = us.index(us.startIndex, offsetBy: end, limitedBy: us.endIndex),
+              let rLo = lo.samePosition(in: s), let rHi = hi.samePosition(in: s), rLo < rHi else { return nil }
+        return rLo..<rHi
+    }
+
+    private static func mentionRange(in s: String, start: Int, end: Int) -> Range<String.Index>? {
+        guard start >= 0, end > start else { return nil }
+        let utf16 = s.utf16
+        let picked: Range<String.Index>?
+        if end <= utf16.count,
+           let lo = utf16.index(utf16.startIndex, offsetBy: start, limitedBy: utf16.endIndex),
+           let hi = utf16.index(utf16.startIndex, offsetBy: end, limitedBy: utf16.endIndex),
+           let rLo = lo.samePosition(in: s), let rHi = hi.samePosition(in: s), rLo < rHi {
+            if isMentionPrefix(s[rLo..<rHi]) {
+                picked = rLo..<rHi
+            } else if let sr = scalarRange(in: s, start: start, end: end), isMentionPrefix(s[sr]) {
+                picked = sr
+            } else {
+                picked = rLo..<rHi
+            }
+        } else {
+            picked = scalarRange(in: s, start: start, end: end)
+        }
+        guard let r = picked else { return nil }
+        var hi = r.upperBound
+        while hi > r.lowerBound, s[s.index(before: hi)].isWhitespace { hi = s.index(before: hi) }
+        return hi > r.lowerBound ? r.lowerBound..<hi : nil
+    }
+
+    /// 解析简介里的 @ 提及区间；当 shown 是 fullText 截断并裁剪首尾空白后的前缀时，只保留完整落入 shown 的提及。
+    static func mentionSpans(in shown: String, mentions: [DYAweme.Mention], fullText: String? = nil,
+                             excluding: [Range<String.Index>] = []) -> [MentionSpan] {
+        guard !shown.isEmpty, !mentions.isEmpty else { return [] }
+        let source = fullText ?? shown
+        var raw: [MentionSpan]
+        if source == shown {
+            raw = mentions.compactMap { m in
+                guard let r = mentionRange(in: shown, start: m.start, end: m.end) else { return nil }
+                return MentionSpan(mention: m, range: r)
+            }
+        } else {
+            let lead = source.prefix(while: { $0.isWhitespace || $0.isNewline }).utf16.count
+            let shownLen = shown.utf16.count
+            raw = mentions.compactMap { m in
+                guard let r = mentionRange(in: source, start: m.start, end: m.end) else { return nil }
+                let lo = source.utf16.distance(from: source.utf16.startIndex, to: r.lowerBound) - lead
+                let hi = source.utf16.distance(from: source.utf16.startIndex, to: r.upperBound) - lead
+                guard lo >= 0, hi <= shownLen, hi > lo,
+                      let sLo = shown.utf16.index(shown.utf16.startIndex, offsetBy: lo, limitedBy: shown.utf16.endIndex),
+                      let sHi = shown.utf16.index(shown.utf16.startIndex, offsetBy: hi, limitedBy: shown.utf16.endIndex),
+                      let rLo = sLo.samePosition(in: shown), let rHi = sHi.samePosition(in: shown), rLo < rHi else { return nil }
+                return MentionSpan(mention: m, range: rLo..<rHi)
+            }
+        }
+        raw.sort { $0.range.lowerBound < $1.range.lowerBound }
+        var out: [MentionSpan] = []
+        for item in raw {
+            if excluding.contains(where: { item.range.overlaps($0) }) { continue }
+            if let last = out.last, item.range.lowerBound < last.range.upperBound { continue }
+            out.append(item)
+        }
+        return out
+    }
+
+    @MainActor
+    static func openMention(_ mention: DYAweme.Mention, label: String, bridge: DouyinBridge?,
+                            openAuthor: @escaping (DYAweme.Author) -> Void,
+                            onToast: ((String) -> Void)? = nil) {
+        let trimmedPrefix = (label.hasPrefix("@") || label.hasPrefix("＠")) ? String(label.dropFirst()) : label
+        let clean = trimmedPrefix.trimmingCharacters(in: .whitespaces)
+        let author = DYAweme.Author(name: clean, avatar: nil, secUid: mention.sec, uid: mention.uid)
+        if let sec = mention.sec, !sec.isEmpty {
+            openAuthor(author)
+            return
+        }
+        guard let bridge, let uid = mention.uid, !uid.isEmpty, !clean.isEmpty else {
+            if let onToast { onToast("暂时无法获取该用户主页") }
+            else { DYActionHUD.show("暂时无法获取该用户主页", icon: "exclamationmark.circle") }
+            return
+        }
+        Task { @MainActor in
+            if let resolved = await bridge.resolveAuthorSec(author) {
+                openAuthor(resolved)
+            } else if let onToast {
+                onToast("暂时无法获取该用户主页")
+            } else {
+                DYActionHUD.show("暂时无法获取该用户主页", icon: "exclamationmark.circle")
+            }
+        }
+    }
+
+    static func styled(_ text: String, hashtags: [String], mentions: [DYAweme.Mention] = [],
+                       fullText: String? = nil, foreground: Color, link: URL? = nil,
+                       canSearch: Bool, canOpenMention: Bool = false, pointSize: CGFloat) -> AttributedString {
         var caption = AttributedString(text)
         caption.link = link
-        for tag in DYHashtag.matches(in: text, knownNames: hashtags) {
+        let tags = DYHashtag.matches(in: text, knownNames: hashtags)
+        for tag in tags {
             guard let range = Range(tag.range, in: caption) else { continue }
             caption[range].font = .system(size: pointSize, weight: .bold)
             caption[range].foregroundColor = foreground
             caption[range].link = canSearch ? DYHashtag.searchURL(for: tag.name) : nil
         }
+        for (idx, span) in mentionSpans(in: text, mentions: mentions, fullText: fullText, excluding: tags.map(\.range)).enumerated() {
+            guard let range = Range(span.range, in: caption) else { continue }
+            caption[range].font = .system(size: pointSize, weight: .bold)
+            caption[range].foregroundColor = foreground
+            caption[range].link = canOpenMention ? mentionURL(for: idx) : link
+        }
         return caption
     }
 
     /// Wrap with the same system font as the rendered text, reserving space for the inline action.
-    static func truncated(_ text: String, hashtags: [String], width: CGFloat, pointSize: CGFloat, maxLines: Int = 3) -> String? {
+    static func truncated(_ text: String, hashtags: [String], mentions: [DYAweme.Mention] = [],
+                          width: CGFloat, pointSize: CGFloat, maxLines: Int = 3) -> String? {
         guard width > 0 else { return nil }
         let font = UIFont.systemFont(ofSize: pointSize)
         let bold = UIFont.boldSystemFont(ofSize: pointSize)
         let tags = DYHashtag.matches(in: text, knownNames: hashtags)
+        let boldRanges = tags.map(\.range) + mentionSpans(in: text, mentions: mentions, excluding: tags.map(\.range)).map(\.range)
         let styled = NSMutableAttributedString(string: text, attributes: [.font: font])
-        for tag in tags { styled.addAttribute(.font, value: bold, range: NSRange(tag.range, in: text)) }
+        for range in boldRanges { styled.addAttribute(.font, value: bold, range: NSRange(range, in: text)) }
 
         func fits(_ value: NSAttributedString) -> Bool {
             let storage = NSTextStorage(attributedString: value)
@@ -67,10 +190,19 @@ private enum DYCaptionText {
                 upper = middle - 1
             }
         }
-        if let tag = tags.first(where: { $0.range.lowerBound < best && best < $0.range.upperBound }) {
-            best = tag.range.lowerBound
+        if let range = boldRanges.first(where: { $0.lowerBound < best && best < $0.upperBound }) {
+            best = range.lowerBound
         }
         return text[..<best].trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    static func resolvedMention(for url: URL, in shown: String, fullText: String? = nil,
+                                hashtags: [String], mentions: [DYAweme.Mention]) -> (DYAweme.Mention, String)? {
+        guard let idx = mentionIndex(from: url) else { return nil }
+        let tags = DYHashtag.matches(in: shown, knownNames: hashtags).map(\.range)
+        let spans = mentionSpans(in: shown, mentions: mentions, fullText: fullText, excluding: tags)
+        guard spans.indices.contains(idx) else { return nil }
+        return (spans[idx].mention, String(shown[spans[idx].range]))
     }
 }
 
@@ -80,7 +212,9 @@ struct DYClassicExpandableTitle: View {
     let foreground: Color
     let secondary: Color
     var hashtagNames: [String] = []
+    var mentions: [DYAweme.Mention] = []
     var onExpand: (() -> Void)? = nil
+    var onOpenMention: ((DYAweme.Mention, String) -> Void)? = nil
 
     @Environment(\.dySearchHashtag) private var searchHashtag
     @ScaledMetric(relativeTo: .subheadline) private var pointSize = DYCaptionText.basePointSize
@@ -91,20 +225,25 @@ struct DYClassicExpandableTitle: View {
     private struct PreviewLayout: Equatable {
         let text: String
         let hashtags: [String]
+        let mentions: [DYAweme.Mention]
         let width: CGFloat
         let pointSize: CGFloat
     }
 
     private var previewLayout: PreviewLayout {
-        PreviewLayout(text: text, hashtags: hashtagNames, width: width, pointSize: pointSize)
+        PreviewLayout(text: text, hashtags: hashtagNames, mentions: mentions, width: width, pointSize: pointSize)
     }
+
+    private var shownText: String { (expanded ? nil : truncatedText) ?? text }
 
     private var visibleCaption: AttributedString {
         let prefix = expanded ? nil : truncatedText
         let offersExpansion = onExpand != nil || expanded || prefix != nil
-        var caption = DYCaptionText.styled(prefix ?? text, hashtags: hashtagNames, foreground: foreground,
+        var caption = DYCaptionText.styled(prefix ?? text, hashtags: hashtagNames, mentions: mentions,
+                                           fullText: text, foreground: foreground,
                                            link: offersExpansion ? DYCaptionText.expandURL : nil,
-                                           canSearch: searchHashtag != nil, pointSize: pointSize)
+                                           canSearch: searchHashtag != nil,
+                                           canOpenMention: onOpenMention != nil, pointSize: pointSize)
         if expanded || prefix != nil {
             var action = AttributedString(expanded ? "  收起" : DYCaptionText.expandSuffix)
             action.font = .system(size: pointSize, weight: .bold)
@@ -130,13 +269,20 @@ struct DYClassicExpandableTitle: View {
                     if let onExpand { onExpand() } else { expanded.toggle() }
                     return .handled
                 }
+                if DYCaptionText.mentionIndex(from: url) != nil {
+                    guard let onOpenMention,
+                          let hit = DYCaptionText.resolvedMention(for: url, in: shownText, fullText: text,
+                                                                  hashtags: hashtagNames, mentions: mentions) else { return .discarded }
+                    onOpenMention(hit.0, hit.1)
+                    return .handled
+                }
                 guard let name = DYHashtag.searchName(from: url), let searchHashtag else { return .discarded }
                 searchHashtag(name)
                 return .handled
             })
             .onChange(of: previewLayout, initial: true) { old, layout in
                 if old.text != layout.text { expanded = false }
-                truncatedText = DYCaptionText.truncated(layout.text, hashtags: layout.hashtags,
+                truncatedText = DYCaptionText.truncated(layout.text, hashtags: layout.hashtags, mentions: layout.mentions,
                                                         width: layout.width, pointSize: layout.pointSize, maxLines: 2)
             }
     }
@@ -153,6 +299,7 @@ struct DYVideoCaptionHeader: View {
     @Environment(\.appTheme) private var theme
     @Environment(\.colorScheme) private var scheme
     @Environment(\.dySearchHashtag) private var searchHashtag
+    @Environment(\.dyOpenCommentAuthor) private var openCommentAuthor
     @Environment(\.dySheetExpand) private var sheetExpand
     @ScaledMetric(relativeTo: .subheadline) private var pointSize = DYCaptionText.basePointSize
     @State private var following = false
@@ -259,14 +406,24 @@ struct DYVideoCaptionHeader: View {
                 Text(followError).font(.caption).foregroundStyle(theme.status.danger.color(for: scheme))
             }
             Text(DYCaptionText.styled(aweme.desc, hashtags: aweme.hashtagNames ?? [],
+                                     mentions: aweme.mentions ?? [],
                                      foreground: theme.accent.color(for: scheme),
-                                     canSearch: searchHashtag != nil, pointSize: pointSize))
+                                     canSearch: searchHashtag != nil,
+                                     canOpenMention: openCommentAuthor != nil, pointSize: pointSize))
                 .font(.system(size: pointSize))
                 .lineSpacing(4)
                 .fixedSize(horizontal: false, vertical: true)
                 .textSelection(.enabled)
                 .accessibilityIdentifier("douyin.description.expanded")
                 .environment(\.openURL, OpenURLAction { url in
+                    if DYCaptionText.mentionIndex(from: url) != nil {
+                        guard let openCommentAuthor,
+                              let hit = DYCaptionText.resolvedMention(for: url, in: aweme.desc,
+                                                                      hashtags: aweme.hashtagNames ?? [],
+                                                                      mentions: aweme.mentions ?? []) else { return .discarded }
+                        DYCaptionText.openMention(hit.0, label: hit.1, bridge: bridge, openAuthor: openCommentAuthor)
+                        return .handled
+                    }
                     guard let name = DYHashtag.searchName(from: url), let searchHashtag else { return .discarded }
                     searchHashtag(name)
                     return .handled
@@ -299,6 +456,8 @@ struct DYExpandableTitle: View {
     let foreground: Color
     let secondary: Color
     var hashtagNames: [String] = []
+    var mentions: [DYAweme.Mention] = []
+    var onOpenMention: ((DYAweme.Mention, String) -> Void)? = nil
     @Environment(\.dySearchHashtag) private var searchHashtag
     @State private var expanded = false
     @State private var fullHeight: CGFloat = 0
@@ -307,11 +466,18 @@ struct DYExpandableTitle: View {
 
     private var caption: AttributedString {
         var result = AttributedString(text)
-        for match in DYHashtag.matches(in: text, knownNames: hashtagNames) {
+        let tags = DYHashtag.matches(in: text, knownNames: hashtagNames)
+        for match in tags {
             guard let range = Range(match.range, in: result) else { continue }
             result[range].font = .subheadline.bold()
             result[range].foregroundColor = foreground
             if searchHashtag != nil { result[range].link = DYHashtag.searchURL(for: match.name) }
+        }
+        for (idx, span) in DYCaptionText.mentionSpans(in: text, mentions: mentions, excluding: tags.map(\.range)).enumerated() {
+            guard let range = Range(span.range, in: result) else { continue }
+            result[range].font = .subheadline.bold()
+            result[range].foregroundColor = foreground
+            if onOpenMention != nil { result[range].link = DYCaptionText.mentionURL(for: idx) }
         }
         return result
     }
@@ -352,6 +518,13 @@ struct DYExpandableTitle: View {
         .foregroundStyle(foreground)
         .tint(foreground)
         .environment(\.openURL, OpenURLAction { url in
+            if DYCaptionText.mentionIndex(from: url) != nil {
+                guard let onOpenMention,
+                      let hit = DYCaptionText.resolvedMention(for: url, in: text,
+                                                              hashtags: hashtagNames, mentions: mentions) else { return .discarded }
+                onOpenMention(hit.0, hit.1)
+                return .handled
+            }
             guard let name = DYHashtag.searchName(from: url), let searchHashtag else { return .discarded }
             searchHashtag(name)
             return .handled

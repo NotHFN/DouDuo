@@ -95,6 +95,15 @@ struct DYAweme: Identifiable, Codable, Equatable, Sendable {
         /// 抖音官方商品详情页（ecom.douyin.com），网页能直接下单
         let detailURL: String
     }
+    /// 简介正文里的 @ 提及（来自接口 text_extra，type == 0）；内嵌以兼容按 struct DYAweme 切片编译的测试
+    struct Mention: Codable, Equatable, Hashable, Sendable {
+        let start: Int
+        let end: Int
+        let sec: String?
+        let uid: String?
+    }
+    /// Optional for compatibility with sessions saved before caption mention support.
+    var mentions: [Mention]? = nil
 
     func publicationText(now: Date = Date()) -> String? {
         guard let publishedAt, publishedAt.isFinite, publishedAt > 0,
@@ -1406,9 +1415,20 @@ final class DouyinBridge: NSObject, ObservableObject, WKNavigationDelegate {
       const anyRedirect = pickRedirect(br ? br.play_addr.url_list : urls) || pickRedirect(allURLs);
       const fr = fastRate(v), fast = fr ? pickPlay(fr.play_addr.url_list) : null;
       const pd = v.play_addr || {};
+      const mentions = (Array.isArray(a.text_extra) ? a.text_extra : []).map(e => {
+        if (!e || (e.type != null && e.type !== 0) || e.hashtag_id || e.hashtag_name) return null;
+        const start = Number(e.start), end = Number(e.end);
+        if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || end <= start) return null;
+        const sec = (typeof e.sec_uid === 'string' && e.sec_uid) ? e.sec_uid
+          : (typeof e.sec_user_id === 'string' && e.sec_user_id) ? e.sec_user_id : null;
+        const rawUID = e.user_id;
+        const uid = typeof rawUID === 'string' ? (rawUID && rawUID !== '0' ? rawUID : null)
+          : (Number.isSafeInteger(rawUID) && rawUID > 0 ? String(rawUID) : null);
+        return (sec || uid) ? { start, end, sec, uid } : null;
+      }).filter(Boolean);
       return {
         id: String(a.aweme_id), desc: a.desc || '',
-        hashtagNames: [...new Set([...(a.text_extra || []).map(t => t.hashtag_name), ...(a.cha_list || []).map(t => t.cha_name)].filter(t => typeof t === 'string' && t.trim()))], width: v.width || 0, height: v.height || 0, duration: (v.duration || 0) / 1000,
+        hashtagNames: [...new Set([...(a.text_extra || []).map(t => t.hashtag_name), ...(a.cha_list || []).map(t => t.cha_name)].filter(t => typeof t === 'string' && t.trim()))], mentions: mentions.length ? mentions : null, width: v.width || 0, height: v.height || 0, duration: (v.duration || 0) / 1000,
         // ⚠️ 播放优先用重定向地址 /aweme/v1/play/：直连 CDN(douyinvod) 现在一律 403
         //（2026-11 实测新拉的数据也是 403），拿它起播会一直等到 AVPlayer 超时（10–30 秒黑屏）。
         // play = 重定向（能播、稳定）；playAlt = 直连 CDN（仅作兜底，下载仍优先用它快速重定向都行）
@@ -5215,7 +5235,11 @@ struct DYUpstreamVideoPage: View {
             if !item.desc.isEmpty {
                 DYExpandableTitle(text: item.desc, foreground: fg,
                                   secondary: theme.media.onMediaSecondary.color(for: scheme),
-                                  hashtagNames: item.hashtagNames ?? [])
+                                  hashtagNames: item.hashtagNames ?? [],
+                                  mentions: item.mentions ?? [],
+                                  onOpenMention: openCommentAuthor.map { open in
+                                      { m, label in openCaptionMention(m, label: label, open: open) }
+                                  })
             }
             if !item.music.isEmpty {
                 Label(item.music, systemImage: "music.note")
@@ -5228,6 +5252,12 @@ struct DYUpstreamVideoPage: View {
 
     /// 小红书式右侧栏：一根竖向液态玻璃胶囊（赞 / 评论 / 收藏 / 搜索，数字在图标下），下方单独一颗「更多」圆按钮
     @Environment(\.dyRootRailTab) private var rootRailTab
+    @Environment(\.dyOpenCommentAuthor) private var openCommentAuthor
+
+    private func openCaptionMention(_ m: DYAweme.Mention, label: String, open: @escaping (DYAweme.Author) -> Void) {
+        guard !boost.blocksTap else { return }
+        DYCaptionText.openMention(m, label: label, bridge: bridge, openAuthor: open, onToast: onToast)
+    }
 
     /// 概念简洁里不在首页按钮列里的视频（朋友发的、博主主页、我的作品、搜索…）：按钮列自己画，和首页同位置同尺寸
     private var conceptStandalone: Bool { chromeMode == .conceptRail && (rootRailTab == nil || onBack != nil) }
@@ -5791,6 +5821,13 @@ struct DYClassicVideoPage: View {
         visibleVideo.wrappedValue = item
     }
 
+    @Environment(\.dyOpenCommentAuthor) private var openCommentAuthor
+
+    private func openCaptionMention(_ m: DYAweme.Mention, label: String, open: @escaping (DYAweme.Author) -> Void) {
+        guard !boost.blocksTap else { return }
+        DYCaptionText.openMention(m, label: label, bridge: bridge, openAuthor: open, onToast: onToast)
+    }
+
     /// 作者、文案、元数据、音乐；音乐贴近进度条，作者头像归入互动栏。
     private func info(_ fg: Color) -> some View {
         VStack(alignment: .leading, spacing: 5) {
@@ -5804,7 +5841,11 @@ struct DYClassicVideoPage: View {
             if !item.desc.isEmpty {
                 DYClassicExpandableTitle(text: item.desc, foreground: fg.opacity(0.9),
                                   secondary: fg.opacity(0.7), hashtagNames: item.hashtagNames ?? [],
-                                  onExpand: expandVideoCaption.map { open in { open(item) } })
+                                  mentions: item.mentions ?? [],
+                                  onExpand: expandVideoCaption.map { open in { open(item) } },
+                                  onOpenMention: openCommentAuthor.map { open in
+                                      { m, label in openCaptionMention(m, label: label, open: open) }
+                                  })
             }
             DYWorkMetadataText(item: item, active: isCurrent)
                 .font(.caption2.weight(.regular))

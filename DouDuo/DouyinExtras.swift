@@ -1705,8 +1705,13 @@ struct DYListPlayer: View {
         }
         // 左缘右滑返回上一层（博主主页 / 我的 / 搜索结果 / 消息里点开的视频）
         .environment(\.dyOpenCommentAuthor, offlineLibrary ? nil : { a in
+            let wasOpen = showComments
             showComments = false
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { openAuthor(a) }
+            if wasOpen {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { openAuthor(a) }
+            } else {
+                openAuthor(a)
+            }
         })
         .dyEdgeBack(enabled: searchSession == nil) { dismiss() }
         .accessibilityElement(children: .contain)
