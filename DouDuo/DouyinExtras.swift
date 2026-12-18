@@ -1057,10 +1057,10 @@ enum DYDanmakuPolicy {
     struct Region { let top: CGFloat; let bottom: CGFloat; let lanes: Int }
     struct Placed { let d: DYDanmaku; let lane: Int; let width: CGFloat; let dur: Double; let start: Double }
 
-    static func region(height: CGFloat, topInset: CGFloat, density: Density) -> Region {
-        guard height.isFinite, height >= 0, topInset.isFinite else { return Region(top: 0, bottom: 0, lanes: 0) }
+    static func region(height: CGFloat, topInset: CGFloat, density: Density, topOffset: CGFloat = 100) -> Region {
+        guard height.isFinite, height >= 0, topInset.isFinite, topOffset.isFinite else { return Region(top: 0, bottom: 0, lanes: 0) }
         let bottom = height / 3
-        let top = max(0, topInset) + 100
+        let top = max(0, topInset) + max(0, topOffset)
         let available = max(0, ((bottom - top) / laneHeight).rounded(.down))
         return Region(top: top, bottom: bottom, lanes: Int(min(CGFloat(density.maxLanes), available)))
     }
@@ -1185,6 +1185,7 @@ struct DYDanmakuLayer: View {
     @AppStorage(DYDanmakuPolicy.densityKey) private var densityRaw = DYDanmakuPolicy.Density.standard.rawValue
     @AppStorage(DYDanmakuStyle.fontSizeKey) private var fontSizeSetting = DYDanmakuStyle.defaultFontSize
     @AppStorage(DYDanmakuStyle.opacityKey) private var opacitySetting = DYDanmakuStyle.defaultOpacity
+    @AppStorage(DDChromeMode.key) private var chromeModeRaw = DDChromeMode.classic.rawValue
     private let deduplicate = DYDanmakuPolicy.deduplicate
 
     private var renderItems: [DYDanmaku] {
@@ -1199,10 +1200,14 @@ struct DYDanmakuLayer: View {
     var body: some View {
         GeometryReader { g in
             let density = DYDanmakuPolicy.Density(rawValue: densityRaw) ?? .standard
-            // 全出血容器可能报 0 安全区，弹幕会从标题栏里开始；取窗口安全区兜底，避开灵动岛和标题栏
+            let chromeMode = DDChromeMode(rawValue: chromeModeRaw) ?? .classic
+            // 仅在竖屏存在顶部频道页签栏的模式（默认/经典）下留 100pt 避让；概念/简洁/极简与横屏紧贴安全区下方
+            let topOffset: CGFloat = (!chromeMode.usesRail && g.size.height >= g.size.width) ? 100 : 8
+            // 全出血容器可能报 0 安全区，弹幕会从标题栏里开始；取窗口安全区兜底，避开灵动岛和状态栏
             let region = DYDanmakuPolicy.region(height: g.size.height,
                                                 topInset: max(topInset, DYDuoMetrics.windowSafeTop),
-                                                density: density)
+                                                density: density,
+                                                topOffset: topOffset)
             // 字号变大后轨道变高：按新行高重算这块区域能放几条轨道
             let lanes = min(density.maxLanes, Int(max(0, (region.bottom - region.top) / DYDanmakuStyle.laneHeight)))
             DYDanmakuLiveSurface(items: renderItems, clock: clock, regionTop: region.top,
