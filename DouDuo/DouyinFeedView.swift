@@ -4977,6 +4977,7 @@ struct DYUpstreamVideoPage: View {
     @AppStorage(DYVideoFit.preferenceKey) private var autoFit = true
     @AppStorage("douyin_danmaku_v1") private var danmakuOn = true
     @AppStorage("douyin_playback_rate_v1") private var playbackRate = 1.0
+    @AppStorage(DYOrientationLock.key) private var orientationLock = DYOrientationLock.auto.rawValue
     @AppStorage(DDChromeMode.key) private var chromeModeRaw = DDChromeMode.classic.rawValue
     private var chromeMode: DDChromeMode { DDChromeMode(rawValue: chromeModeRaw) ?? .classic }
     @ObservedObject private var peek = DDPeekInfo.shared
@@ -5302,38 +5303,130 @@ struct DYUpstreamVideoPage: View {
         .accessibilityIdentifier(backIdentifier)
     }
 
-    /// 概念简洁的单独视频：按钮列和首页 conceptTopRail 同一套位置（列中心对齐屏幕中心、右缘对齐），返回键独立放在点赞上面
+    /// 概念简洁的单独视频（博主主页 / 搜索 / 我的 / 消息）：
+    /// 右中仅放与首页同位同尺的互动胶囊；竖屏右下放同款「返回 + 更多」浅黑玻璃胶囊（带播放进度环）；
+    /// 横屏左上放返回键，右下横排解锁横屏（锁定时）+ 倍速 + 更多，与首页横屏对齐。
     private func conceptStandaloneRail(_ fg: Color) -> some View {
         GeometryReader { screen in
             let h = screen.size.height
             let compactV = vSize == .compact
-            let showsSpeed = item.images.isEmpty
-            let extra = (onBack == nil ? 0 : 54) + (showsSpeed ? 54 : 0)
-            let layout = compactV ? DYConceptRailLayout.fitting(max(120, h - CGFloat(extra) - 24), avatar: false)
-                                  : DYConceptRailLayout.forScreen(height: h, avatar: false)
             let scale = DYConceptMetrics.clampedScale(conceptRailScale)
-            VStack(spacing: theme.media.actionGroupSpacing) {
-                if let onBack { backButton(fg, onBack).themeShadow(.mediaLabel) }
+            let edge = DYConceptMetrics.effectiveEdge(hug: conceptRailEdgeHug)
+            let btnSize = DYRailCapsule.width * scale
+            let landscapeReserve = 12 + btnSize + 8
+            let layout = compactV ? DYConceptRailLayout.fitting(max(120, h - landscapeReserve - 12), avatar: false)
+                                  : DYConceptRailLayout.forScreen(height: h, avatar: false)
+            ZStack {
                 conceptColumn(fg)
-                if showsSpeed {
-                    DYConceptSpeedButton(tint: fg)
-                        .opacity(chromeHidden ? 0 : 1)
-                        .allowsHitTesting(!chromeHidden)
-                        .accessibilityHidden(chromeHidden)
-                        .themeShadow(.mediaLabel)
+                    .environment(\.dyConceptRailLayout, layout)
+                    .scaleEffect(scale, anchor: .trailing)
+                    .padding(.trailing, DYConceptMetrics.railTrailingPadding(hug: conceptRailEdgeHug, scale: scale))
+                    .padding(.bottom, compactV ? max(landscapeReserve, (h - layout.height) / 2)
+                                               : DYConceptMetrics.centeredRailBottom(screenHeight: h, railHeight: layout.height))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+                    .animation(.easeOut(duration: 0.2), value: layout)
+                if compactV {
+                    conceptStandaloneLandscapeControls(fg, scale: scale, btnSize: btnSize, edge: edge)
+                } else {
+                    conceptStandalonePortraitDock(fg, scale: scale, edge: edge)
                 }
             }
-            .environment(\.dyConceptRailLayout, layout)
-            .scaleEffect(scale, anchor: .trailing)
-            .padding(.trailing, DYConceptMetrics.railTrailingPadding(hug: conceptRailEdgeHug, scale: scale))
-            .padding(.bottom, compactV ? max(12, (h - layout.height - CGFloat(extra)) / 2)
-                                       : max(12, DYConceptMetrics.centeredRailBottom(screenHeight: h, railHeight: layout.height) - (showsSpeed ? 54 : 0)))
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
-            .animation(.easeOut(duration: 0.2), value: layout)
         }
         .ignoresSafeArea()
         .opacity(boost.boosting ? 0 : 1)
         .animation(.easeOut(duration: 0.15), value: boost.boosting)
+    }
+
+    private func conceptStandalonePortraitDock(_ fg: Color, scale: CGFloat, edge: CGFloat) -> some View {
+        let slotCount = onBack == nil ? 1 : 2
+        return VStack(spacing: 0) {
+            if let onBack {
+                Button(action: onBack) {
+                    Image(systemName: "chevron.backward")
+                        .font(.system(size: 19, weight: .semibold, design: .rounded))
+                        .foregroundStyle(Color.white)
+                        .frame(width: DYConceptMetrics.width, height: DYConceptMetrics.navItemHeight)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("返回上一层")
+                .accessibilityIdentifier(backIdentifier)
+            }
+            moreMenu(fg, conceptCell: true)
+        }
+        .padding(.vertical, DYConceptMetrics.navPadding)
+        .frame(width: DYConceptMetrics.width)
+        .glassEffect(.regular.tint(Color.black.opacity(DYConceptMetrics.navTint)), in: .capsule)
+        .environment(\.colorScheme, .dark)
+        .overlay {
+            if isCurrent && !usesOfflineFile { DYConceptProgressRing().padding(-DYConceptProgressRing.outset) }
+        }
+        .scaleEffect(scale, anchor: .bottomTrailing)
+        .frame(width: DYConceptMetrics.width * scale,
+               height: DYConceptMetrics.navHeight(items: slotCount) * scale,
+               alignment: .bottomTrailing)
+        .padding(.trailing, edge)
+        .padding(.bottom, DYConceptMetrics.bottom)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("douyin.conceptDock")
+    }
+
+    private func conceptStandaloneLandscapeControls(_ fg: Color, scale: CGFloat, btnSize: CGFloat, edge: CGFloat) -> some View {
+        ZStack {
+            if let onBack {
+                Button(action: onBack) {
+                    Image(systemName: "chevron.backward")
+                        .font(.system(size: 17, weight: .semibold, design: .rounded))
+                        .foregroundStyle(fg)
+                        .frame(width: DYRailCapsule.width, height: DYRailCapsule.width)
+                        .contentShape(Circle())
+                        .ddMediaGlassCircle()
+                }
+                .buttonStyle(.plain)
+                .themeShadow(.mediaLabel)
+                .scaleEffect(scale, anchor: .topLeading)
+                .frame(width: btnSize, height: btnSize, alignment: .topLeading)
+                .padding(.leading, max(insets.leading, DYDuoMetrics.windowLeftInset, 14))
+                .padding(.top, max(insets.top, 12))
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .accessibilityLabel("返回上一层")
+                .accessibilityIdentifier(backIdentifier)
+            }
+            HStack(spacing: 8) {
+                if orientationLock == DYOrientationLock.landscape.rawValue {
+                    Button { DYOrientationLock.set(.auto) } label: {
+                        Image(systemName: "lock.rotation")
+                            .font(.system(size: 17, weight: .semibold, design: .rounded))
+                            .foregroundStyle(fg)
+                            .frame(width: DYRailCapsule.width, height: DYRailCapsule.width)
+                            .contentShape(Circle())
+                            .ddMediaGlassCircle()
+                    }
+                    .buttonStyle(.plain)
+                    .themeShadow(.mediaLabel)
+                    .scaleEffect(scale, anchor: .bottomTrailing)
+                    .frame(width: btnSize, height: btnSize, alignment: .bottomTrailing)
+                    .accessibilityLabel("解除横屏锁定")
+                    .accessibilityIdentifier("douyin.orientation.unlock")
+                }
+                if item.images.isEmpty, !chromeHidden {
+                    DYConceptSpeedButton(tint: fg)
+                        .themeShadow(.mediaLabel)
+                        .scaleEffect(scale, anchor: .bottomTrailing)
+                        .frame(width: btnSize, height: btnSize, alignment: .bottomTrailing)
+                }
+                if !chromeHidden {
+                    moreMenu(fg, compactCircle: true)
+                        .themeShadow(.mediaLabel)
+                        .scaleEffect(scale, anchor: .bottomTrailing)
+                        .frame(width: btnSize, height: btnSize, alignment: .bottomTrailing)
+                }
+            }
+            .padding(.trailing, edge)
+            .padding(.bottom, 12)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+        }
     }
 
     private func actions(_ fg: Color) -> some View {
@@ -5418,7 +5511,7 @@ struct DYUpstreamVideoPage: View {
 
     /// 「更多」：转发 / 不感兴趣 / 下载 → 铺满宽度 / 倍速 / 静音 / 听书 / 自动连播 → 发弹幕 → 设置。
     @ViewBuilder
-    private func moreMenu(_ fg: Color, share: Bool = false) -> some View {
+    private func moreMenu(_ fg: Color, share: Bool = false, conceptCell: Bool = false, compactCircle: Bool = false) -> some View {
         Menu {
             ControlGroup {
                 if offlinePlayback?.onlineActionsAllowed == false {
@@ -5491,6 +5584,21 @@ struct DYUpstreamVideoPage: View {
                 DYConceptRailLabel(icon: "arrowshape.turn.up.right.fill", text: DYFormat.count(item.stats.share), tint: fg,
                                    scale: conceptRailLayout.glyph, number: conceptRailLayout.number)
                     .accessibilityLabel("分享")
+            } else if conceptCell {
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 19, weight: .regular, design: .rounded))
+                    .foregroundStyle(Color.white.opacity(0.85))
+                    .frame(width: DYConceptMetrics.width, height: DYConceptMetrics.navItemHeight)
+                    .contentShape(Rectangle())
+                    .accessibilityLabel("更多")
+            } else if compactCircle {
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 17, weight: .semibold, design: .rounded))
+                    .foregroundStyle(fg)
+                    .frame(width: DYRailCapsule.width, height: DYRailCapsule.width)
+                    .contentShape(Circle())
+                    .ddMediaGlassCircle()
+                    .accessibilityLabel("更多")
             } else {
                 DYRailMoreLabel(tint: fg)
             }

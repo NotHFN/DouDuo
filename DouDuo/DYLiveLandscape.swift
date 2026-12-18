@@ -100,11 +100,20 @@ enum DYOrientationLock: String, CaseIterable, Identifiable {
     @MainActor static func apply() {
         guard DYLiveOrientation.lock == nil, let scene = DYLiveOrientation.keyScene else { return }
         scene.keyWindow?.rootViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
+        topPresented(in: scene)?.setNeedsUpdateOfSupportedInterfaceOrientations()
         // 解锁时转回手机实际朝向（锁横屏时竖着拿，解锁就该回竖屏，不能停在横屏等下一次转动）
         let target = current.mask ?? physicalMask ?? systemDefault
         scene.requestGeometryUpdate(.iOS(interfaceOrientations: target)) { error in
             DYLiveModel.log("DDORIENT fail \(error.localizedDescription)")
         }
+    }
+
+    /// 刷新 fullScreenCover（如从博主主页打开的 DYListPlayer）最顶层 VC 的方向支持
+    @MainActor private static func topPresented(in scene: UIWindowScene) -> UIViewController? {
+        guard let root = scene.keyWindow?.rootViewController else { return nil }
+        var top = root
+        while let next = top.presentedViewController { top = next }
+        return top === root ? nil : top
     }
 
     /// 手机此刻的物理朝向；平放 / 未知时返回 nil
