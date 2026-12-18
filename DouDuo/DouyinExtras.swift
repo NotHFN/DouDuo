@@ -13,6 +13,8 @@ struct DYDanmaku: Identifiable, Decodable, Equatable {
     let id: String
     let text: String
     let offset: Double      // 秒
+    /// 点赞数（来自接口 digg_count；0 或缺失时不显示，可选以兼容旧初始化调用与测试）
+    var digg: Int? = nil
 }
 extension DYDanmaku {
     /// 合并分窗拉到的弹幕：按 id 去重，按时间排序
@@ -913,7 +915,12 @@ extension DouyinBridge {
     static let danmakuJS = #"""
     const r = await req('GET', '/aweme/v1/web/danmaku/get_v2/?' + q({ app_name: 'aweme', format: 'json', group_id: id, item_id: id, start_time: '0', end_time: dur, duration: dur }));
     const d = parse(r.t) || {};
-    return JSON.stringify({ status: r.s, items: (d.danmaku_list || []).filter(x => x && x.text).map(x => ({ id: String(x.danmaku_id), text: x.text, offset: (x.offset_time || 0) / 1000 })) });
+    return JSON.stringify({ status: r.s, items: (d.danmaku_list || []).filter(x => x && x.text).map(x => {
+      const o = { id: String(x.danmaku_id), text: x.text, offset: (x.offset_time || 0) / 1000 };
+      const dg = Number(x.digg_count);
+      if (Number.isFinite(dg) && dg > 0) o.digg = Math.floor(dg);
+      return o;
+    }) });
     """#
 
     /// 诊断用：同一接口，显式指定 start_time/end_time 窗口
@@ -921,7 +928,12 @@ extension DouyinBridge {
     const r = await req('GET', '/aweme/v1/web/danmaku/get_v2/?' + q({ app_name: 'aweme', format: 'json', group_id: id, item_id: id, start_time: from, end_time: to, duration: dur }));
     const d = parse(r.t);
     if (!d) return JSON.stringify({ status: r.s === 200 ? 403 : r.s, items: [] });
-    return JSON.stringify({ status: r.s, items: (d.danmaku_list || []).filter(x => x && x.text).map(x => ({ id: String(x.danmaku_id), text: x.text, offset: (x.offset_time || 0) / 1000 })) });
+    return JSON.stringify({ status: r.s, items: (d.danmaku_list || []).filter(x => x && x.text).map(x => {
+      const o = { id: String(x.danmaku_id), text: x.text, offset: (x.offset_time || 0) / 1000 };
+      const dg = Number(x.digg_count);
+      if (Number.isFinite(dg) && dg > 0) o.digg = Math.floor(dg);
+      return o;
+    }) });
     """#
 
     static let replyJS = #"""

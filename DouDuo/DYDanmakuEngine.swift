@@ -161,7 +161,7 @@ final class DYDanmakuEngineView: UIView {
         for d in todo { rendering.insert(d.id) }
         let fs = fontSize, op = textOpacity, gen = renderGen, scale = window?.screen.scale ?? 3
         Self.renderQueue.async { [weak self] in
-            let out = todo.map { ($0.id, Self.draw($0.text, fontSize: fs, opacity: op, scale: scale)) }
+            let out = todo.map { ($0.id, Self.draw($0.text, digg: $0.digg ?? 0, fontSize: fs, opacity: op, scale: scale)) }
             DispatchQueue.main.async {
                 guard let self else { return }
                 for (id, _) in out { self.rendering.remove(id) }
@@ -352,17 +352,24 @@ final class DYDanmakuEngineView: UIView {
     private func image(for d: DYDanmaku) -> CGImage? {
         if let i = images[d.id] { return i }
         if images.count > 800 { images.removeAll(); sizes.removeAll() }
-        let r = Self.draw(d.text, fontSize: fontSize, opacity: textOpacity, scale: window?.screen.scale ?? 3)
+        let r = Self.draw(d.text, digg: d.digg ?? 0, fontSize: fontSize, opacity: textOpacity, scale: window?.screen.scale ?? 3)
         images[d.id] = r.image
         sizes[d.id] = r.size
         return r.image
     }
 
-    /// 画一条弹幕的文字图（任意线程可调）。标准色域就够：弹幕是白字，不需要广色域缓冲
-    nonisolated private static func draw(_ s: String, fontSize: CGFloat, opacity: CGFloat, scale: CGFloat) -> (image: CGImage?, size: CGSize) {
+    nonisolated private static func formatDigg(_ n: Int) -> String {
+        if n >= 100_000_000 { return String(format: "%.1f亿", Double(n) / 1e8) }
+        if n >= 10_000 { return String(format: "%.1fw", Double(n) / 1e4) }
+        return "\(n)"
+    }
+
+    /// 画一条弹幕的文字图（任意线程可调）。标准色域就够：弹幕是白字，不需要广色域缓冲；有赞时末尾附点赞图标与数量
+    nonisolated private static func draw(_ s: String, digg: Int, fontSize: CGFloat, opacity: CGFloat, scale: CGFloat) -> (image: CGImage?, size: CGSize) {
         let font = UIFont.systemFont(ofSize: fontSize, weight: .semibold)
+        let shadowColor = UIColor.black.withAlphaComponent(0.7)
         let shadow = NSShadow()
-        shadow.shadowColor = UIColor.black.withAlphaComponent(0.7)
+        shadow.shadowColor = shadowColor
         shadow.shadowBlurRadius = 1.5
         shadow.shadowOffset = CGSize(width: 0, height: 1)
         let attrs: [NSAttributedString.Key: Any] = [
@@ -371,13 +378,48 @@ final class DYDanmakuEngineView: UIView {
         let text = s as NSString
         let size = text.size(withAttributes: attrs)
         let pad: CGFloat = 3
-        let box = CGSize(width: ceil(size.width) + pad * 2, height: ceil(size.height) + pad * 2)
+        let badgeGap: CGFloat = 5
+        let iconGap: CGFloat = 2
+        var icon: UIImage?
+        var badgeText: NSString?
+        var badgeAttrs: [NSAttributedString.Key: Any] = [:]
+        var badgeSize = CGSize.zero
+        var extraWidth: CGFloat = 0
+        if digg > 0 {
+            let tint = UIColor.white.withAlphaComponent(opacity * 0.88)
+            let cfg = UIImage.SymbolConfiguration(pointSize: fontSize * 0.72, weight: .semibold)
+            icon = UIImage(systemName: "hand.thumbsup.fill", withConfiguration: cfg)?
+                .withTintColor(tint, renderingMode: .alwaysOriginal)
+            badgeAttrs = [
+                .font: UIFont.monospacedDigitSystemFont(ofSize: fontSize * 0.76, weight: .semibold),
+                .foregroundColor: tint,
+                .shadow: shadow,
+            ]
+            let countStr = formatDigg(digg) as NSString
+            badgeText = countStr
+            badgeSize = countStr.size(withAttributes: badgeAttrs)
+            extraWidth = badgeGap + (icon.map { $0.size.width + iconGap } ?? 0) + badgeSize.width
+        }
+        let contentH = max(size.height, badgeSize.height, icon?.size.height ?? 0)
+        let box = CGSize(width: ceil(size.width + extraWidth) + pad * 2, height: ceil(contentH) + pad * 2)
         let fmt = UIGraphicsImageRendererFormat()
         fmt.scale = scale
         fmt.opaque = false
         fmt.preferredRange = .standard
-        let img = UIGraphicsImageRenderer(size: box, format: fmt).image { _ in
-            text.draw(at: CGPoint(x: pad, y: pad), withAttributes: attrs)
+        let img = UIGraphicsImageRenderer(size: box, format: fmt).image { ctx in
+            text.draw(at: CGPoint(x: pad, y: pad + (contentH - size.height) / 2), withAttributes: attrs)
+            if let badgeText {
+                var x = pad + size.width + badgeGap
+                if let icon {
+                    ctx.cgContext.saveGState()
+                    ctx.cgContext.setShadow(offset: CGSize(width: 0, height: 1), blur: 1.5, color: shadowColor.cgColor)
+                    icon.draw(in: CGRect(x: x, y: pad + (contentH - icon.size.height) / 2,
+                                         width: icon.size.width, height: icon.size.height))
+                    ctx.cgContext.restoreGState()
+                    x += icon.size.width + iconGap
+                }
+                badgeText.draw(at: CGPoint(x: x, y: pad + (contentH - badgeSize.height) / 2), withAttributes: badgeAttrs)
+            }
         }
         return (img.cgImage, box)
     }
