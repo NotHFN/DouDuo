@@ -666,7 +666,7 @@ struct PlayerPage: View {
     private var playerBody: some View {
         let offlinePosition = isActive && firstFrame && playingLocalFile ? offlineContext?.position : nil
         let _ = (pageLife.onEnded = onEnded)
-        ZStack {
+        return ZStack {
             // 视频画面区出画前与留边一律纯黑，不随亮色外观变白
             Color.black
             // 黑边填充：封面模糊铺底，只处理一次封面、不取帧（VLC 兜底时也能用）
