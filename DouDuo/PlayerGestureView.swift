@@ -29,6 +29,8 @@ struct PlayerGestureView: UIViewRepresentable {
     var onHorizontalDrag: ((CGFloat, CGFloat) -> Void)? = nil
     /// 松手：(位移, 预测落点, 宽度, 是否取消)
     var onHorizontalDragEnd: ((CGFloat, CGFloat, CGFloat, Bool) -> Void)? = nil
+    /// 仅在最右侧边缘窄带（非按钮区、未放大时）左滑触发，保留中间区域单指左右滑快进。
+    var onRightEdgeSwipeLeft: (() -> Void)? = nil
 
     /// 当前画面已处于放大状态时跳过 18pt 捏合闸门，允许双指直接平稳平移
     var isZoomed: Bool = false
@@ -108,6 +110,7 @@ struct PlayerGestureView: UIViewRepresentable {
         private var pressOpensMenu = false
         private var lastLongEnd = Date.distantPast
         private var longActive = false
+        private var panRightEdge = false
         private weak var frozenScroll: UIScrollView?
         /// 捏合画面跟手的闸门：两指先得「真在捏」（间距变化够大、整体没怎么平移）才缩放画面。
         /// 双指上下左右滑时两指间距也会抖一点，不设闸画面会跟着缩一下再弹回（闪一下）。
@@ -179,6 +182,7 @@ struct PlayerGestureView: UIViewRepresentable {
                 // A second finger cancels any single-finger boost/navigation.
                 long?.isEnabled = false
                 pan?.isEnabled = false
+                panRightEdge = false
                 var ancestor = view?.superview
                 while let current = ancestor, !(current is UIScrollView) { ancestor = current.superview }
                 if let scroll = ancestor as? UIScrollView {
@@ -273,6 +277,27 @@ struct PlayerGestureView: UIViewRepresentable {
                 guard abs(dx) >= min(max(40, v.bounds.width * 0.12), 56)
                     || (abs(dx) > 20 && abs(velocity) > 650) else { return }
                 navigate(dx < 0)
+                return
+            }
+            if g.state == .began {
+                // 用落指初始 X（扣除进入 .began 前的位移），快速左甩也不会错失右缘判定
+                let startX = g.location(in: v).x - g.translation(in: v).x
+                panRightEdge = parent.onRightEdgeSwipeLeft != nil
+                    && !parent.isZoomed
+                    && startX >= v.bounds.width - DYEdgeBackStrip.stripWidth
+            }
+            if panRightEdge {
+                if g.state == .ended {
+                    let t = g.translation(in: v)
+                    let vel = g.velocity(in: v)
+                    let predicted = CGSize(width: t.x + vel.x * 0.2, height: t.y + vel.y * 0.2)
+                    if DYEdgeBackStrip.shouldGoBack(translation: CGSize(width: -t.x, height: t.y),
+                                                    predicted: CGSize(width: -predicted.width, height: predicted.height)) {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        parent.onRightEdgeSwipeLeft?()
+                    }
+                }
+                if g.state == .ended || g.state == .cancelled || g.state == .failed { panRightEdge = false }
                 return
             }
             switch g.state {

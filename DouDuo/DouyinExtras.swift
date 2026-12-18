@@ -3638,6 +3638,7 @@ struct DYAuthorScreen: View {
         }) { p in
             DYListPlayer(bridge: bridge, title: author.name.isEmpty ? "作品" : author.name, playback: p.playback,
                          loadMore: { await loadPosts() }, onAuthor: { _ in })
+                .environment(\.dyRightEdgeOpensAuthor, false)
         }
         .task {
             guard let s = author.secUid else { err = "没有作者信息"; hasMore = false; return }

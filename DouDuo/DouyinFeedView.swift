@@ -4940,6 +4940,7 @@ struct DYUpstreamVideoPage: View {
         return max(insets.trailing, windowInset)
     }
     @Environment(\.dyCommentsOpen) private var commentsOpen
+    @Environment(\.dyRightEdgeOpensAuthor) private var rightEdgeOpensAuthor
     @Environment(\.appTheme) private var theme
     @Environment(\.colorScheme) private var scheme
     let item: DYAweme
@@ -5041,7 +5042,10 @@ struct DYUpstreamVideoPage: View {
                                         videoAspect: item.height > 0 ? item.width / item.height : 0,
                                         headEndSeconds: nil,
                                         continuationURL: nil,
-                                        boost: boost)
+                                        boost: boost,
+                                        onRightEdgeSwipeLeft: (!commentsOpen && !usesOfflineFile && !immersed && rightEdgeOpensAuthor) ? {
+                                            if !boost.blocksTap { onAuthor() }
+                                        } : nil)
                         .environment(\.duoCleanScreen, immersed)
                 }
             } else if usesOfflineFile {

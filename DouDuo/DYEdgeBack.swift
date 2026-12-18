@@ -7,8 +7,8 @@ struct DYEdgeBackStrip: ViewModifier {
     var enabled = true
     let action: () -> Void
 
-    /// 感应带宽度：和系统左缘返回相近，避开大部分内容点按区。
-    static let stripWidth: CGFloat = 22
+    /// 感应带宽度：较系统默认略宽（32pt），单手左缘右滑返回与右缘左滑进主页更易触发。
+    static let stripWidth: CGFloat = 32
     /// 松手判定：右滑超过 70pt，或预测落点超过 140pt（快速一甩），且横向明显大于纵向。
     static func shouldGoBack(translation: CGSize, predicted: CGSize) -> Bool {
         let horizontal = abs(translation.width) > abs(translation.height) * 1.2
@@ -35,6 +35,11 @@ struct DYEdgeBackStrip: ViewModifier {
             }
         }
     }
+}
+
+extension EnvironmentValues {
+    /// 播放页右缘左滑是否打开作者主页（从作者主页自身点开的作品列表里关闭，避免无效震动）。
+    @Entry var dyRightEdgeOpensAuthor = true
 }
 
 extension View {

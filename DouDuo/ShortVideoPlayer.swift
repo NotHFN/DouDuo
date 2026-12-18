@@ -268,7 +268,8 @@ extension PlayerPage {
                          onSwipeLeft: (() -> Void)? = nil, onSwipeRight: (() -> Void)? = nil,
                          onContextMenu: (() -> Void)? = nil, boost: DYBoostControl? = nil,
                          onHorizontalDrag: ((CGFloat, CGFloat) -> Void)? = nil,
-                         onHorizontalDragEnd: ((CGFloat, CGFloat, CGFloat, Bool) -> Void)? = nil) -> PlayerPage {
+                         onHorizontalDragEnd: ((CGFloat, CGFloat, CGFloat, Bool) -> Void)? = nil,
+                         onRightEdgeSwipeLeft: (() -> Void)? = nil) -> PlayerPage {
         PlayerPage(id: id, url: url, knownDuration: durationSec, isActive: isActive, bottomInset: bottomInset,
                    resumePosition: resumePosition, preparedPlayer: preparedPlayer, returnPlayer: returnPlayer, onEnded: onEnded,
                    onDoubleTap: onDoubleTap, onSavePosition: onSavePosition, fillWidth: fillWidth,
@@ -279,7 +280,8 @@ extension PlayerPage {
                    navigationSwipes: onSwipeLeft != nil || onSwipeRight != nil || onContextMenu != nil || onHorizontalDrag != nil,
                    onSwipeLeft: onSwipeLeft, onSwipeRight: onSwipeRight,
                    onContextMenu: onContextMenu, boost: boost,
-                   onHorizontalDrag: onHorizontalDrag, onHorizontalDragEnd: onHorizontalDragEnd)
+                   onHorizontalDrag: onHorizontalDrag, onHorizontalDragEnd: onHorizontalDragEnd,
+                   onRightEdgeSwipeLeft: onRightEdgeSwipeLeft)
     }
 }
 
@@ -483,6 +485,7 @@ struct PlayerPage: View {
     var boost: DYBoostControl? = nil
     var onHorizontalDrag: ((CGFloat, CGFloat) -> Void)? = nil
     var onHorizontalDragEnd: ((CGFloat, CGFloat, CGFloat, Bool) -> Void)? = nil
+    var onRightEdgeSwipeLeft: (() -> Void)? = nil
     /// 简洁 / 极简 / 概念简洁：隐藏底部进度条，进度改画在模块入口（概念简洁是导航胶囊）外圈
     @AppStorage("douyin_chrome_mode_v1") private var chromeModeRaw = "classic"
     private var progressOnRail: Bool {
@@ -1305,6 +1308,7 @@ struct PlayerPage: View {
             } : nil,
             onHorizontalDrag: onHorizontalDrag,
             onHorizontalDragEnd: onHorizontalDragEnd,
+            onRightEdgeSwipeLeft: onRightEdgeSwipeLeft,
             isZoomed: isZoomed,
             onPinchBegan: { center, bounds in beginPinch(center: center, bounds: bounds) },
             onPinchChanged: { relScale, center, bounds in changePinch(relScale: relScale, center: center, bounds: bounds) },
