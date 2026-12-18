@@ -7136,17 +7136,17 @@ struct DYCommentPanel: View {
         var cur = s.startIndex
         for (idx, span) in spans.enumerated() {
             if cur < span.range.lowerBound {
-                out = out + DYEmojiStore.shared.rich(String(s[cur..<span.range.lowerBound]))
+                out = Text("\(out)\(DYEmojiStore.shared.rich(String(s[cur..<span.range.lowerBound])))")
             }
             var link = AttributedString(String(s[span.range]))
             link.foregroundColor = color
             link.font = .subheadline.weight(.medium)
             link.link = URL(string: "douduo://comment-link/\(idx)")
-            out = out + Text(link)
+            out = Text("\(out)\(Text(link))")
             cur = span.range.upperBound
         }
         if cur < s.endIndex {
-            out = out + DYEmojiStore.shared.rich(String(s[cur..<s.endIndex]))
+            out = Text("\(out)\(DYEmojiStore.shared.rich(String(s[cur..<s.endIndex])))")
         }
         return out
     }

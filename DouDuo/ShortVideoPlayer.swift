@@ -959,16 +959,7 @@ struct PlayerPage: View {
         }
         // 出声权（分页器统一交接，见 DDAudioFloor）：撤权立刻断声；回弹 / 提交后再按当前状态还声
         .onReceive(NotificationCenter.default.publisher(for: DYPagingDelegate.prestart)) { prestart($0) }
-        .onReceive(NotificationCenter.default.publisher(for: .dySeekVideo)) { note in
-            guard isActive,
-                  let targetID = note.userInfo?["id"] as? String, targetID == id,
-                  let raw = note.userInfo?["seconds"] as? Double, raw.isFinite, raw >= 0 else { return }
-            let limit = duration.isFinite && duration > 0 ? max(0, duration - 0.1) : raw
-            let pos = min(raw, limit)
-            current = pos
-            seekTo(pos)
-            if playbackIsActive { DDNowPlaying.note(id, pos, owner: playbackID) }
-        }
+        .onReceive(NotificationCenter.default.publisher(for: .dySeekVideo)) { handleSeekNotification($0) }
         .onReceive(NotificationCenter.default.publisher(for: DDAudioFloor.changed)) { note in
             applyAudioFloor(phase: note.userInfo?["phase"] as? String, to: note.userInfo?["to"] as? String)
         }
@@ -2537,6 +2528,17 @@ struct PlayerPage: View {
     private func isParkedAtEnd(_ p: AVPlayer) -> Bool {
         guard let d = p.currentItem?.duration.seconds, d.isFinite, d > 1 else { return false }
         return p.currentTime().seconds >= d - 0.3
+    }
+
+    private func handleSeekNotification(_ note: Notification) {
+        guard isActive,
+              let targetID = note.userInfo?["id"] as? String, targetID == id,
+              let raw = note.userInfo?["seconds"] as? Double, raw.isFinite, raw >= 0 else { return }
+        let limit = duration.isFinite && duration > 0 ? max(0, duration - 0.1) : raw
+        let pos = min(raw, limit)
+        current = pos
+        seekTo(pos)
+        if playbackIsActive { DDNowPlaying.note(id, pos, owner: playbackID) }
     }
 
     private func seekTo(_ pos: Double) {
