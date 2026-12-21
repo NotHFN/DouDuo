@@ -225,6 +225,9 @@ struct DYComment: Identifiable, Decodable, Equatable {
     var replyTo: String? = nil
     /// 接口直接给的被回复者昵称（楼中楼回复他人时），目标没加载出来时兜底显示
     var replyToName: String? = nil
+    /// 接口直接给的被回复者 sec_uid / uid，便于点击「A ▸ B」里的 B 直接进对方主页
+    var replyToSec: String? = nil
+    var replyToUID: String? = nil
     /// 评论正文里被 @ 的用户位置与标识（来自 text_extra），缺字段为空
     var mentions: [Mention]? = nil
 }
@@ -371,6 +374,8 @@ final class DouyinBridge: NSObject, ObservableObject, WKNavigationDelegate {
     private var readyWaiters: [ReadyWait] = []
     private var pageFailCount = 0
     private var lastWebTerminate = Date.distantPast
+    private var pageOnlyFailStreak = 0
+    private var lastPageSelfHeal = Date.distantPast
 
     private let startURL: URL
     private var liveContext: DouyinBridge?
@@ -430,6 +435,7 @@ final class DouyinBridge: NSObject, ObservableObject, WKNavigationDelegate {
         followSession = followSessionCache.generation
         ready = false
         pageFailCount = 0
+        pageOnlyFailStreak = 0
         markSignPending()
         web.load(URLRequest(url: startURL))
         liveContext?.reload()
@@ -462,6 +468,7 @@ final class DouyinBridge: NSObject, ObservableObject, WKNavigationDelegate {
             guard let self, self.signGen == gen else { return }
             self.ready = true
             self.pageFailCount = 0
+            self.pageOnlyFailStreak = 0
             self.releaseReadyWaiters()
             // 签名 SDK 完全挂好（XHR + fetch 都被接管）后再把整页 DOM 清空：隐藏页面不再持续渲染
             // （真机上 WebContent 曾占约 43% 一个核，手机发烫）。
@@ -728,6 +735,7 @@ final class DouyinBridge: NSObject, ObservableObject, WKNavigationDelegate {
                 // 大响应（如消息列表 ~150KB）冷网络下求值慢，失败时记录真实错误码便于定位
                 let r = try await web.callAsyncJavaScript(Self.requestJS + body, arguments: args, contentWorld: .page)
                 guard let s = r as? String, let d = s.data(using: .utf8) else { throw DYError.bad("返回为空") }
+                recordPageOnlyHealth(data: d, body: body)
                 return d
             } catch {
                 lastErr = error
@@ -737,7 +745,68 @@ final class DouyinBridge: NSObject, ObservableObject, WKNavigationDelegate {
                 try? await Task.sleep(nanoseconds: UInt64(600_000_000 * (attempt + 1)))
             }
         }
+        if !Task.isCancelled { recordPageOnlyHealth(data: nil, body: body) }
         throw lastErr
+    }
+
+    /// 隐藏签名页自愈断路器：仅针对 isPageOnly（搜索、作者资料、作品详情等走隐藏 WKWebView 的读接口）。
+    /// 连续 2 次超时 / SDK 无响应（status < 0）或 200 空回执 / verify_check 风控（排除未登录 code == 8/2483）时，
+    /// 静默重载隐藏签名页刷新安全 SDK，不清空直播上下文与缓存状态；30 秒冷却防止死循环。
+    private func recordPageOnlyHealth(data: Data?, body: String) {
+        guard startURL.host == "www.douyin.com", DYNativeJS.isPageOnly(body) else { return }
+        var unhealthy = false
+        var reason = ""
+        if let data,
+           let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
+            let status = (obj["status"] as? NSNumber)?.intValue
+            let code = (obj["code"] as? NSNumber)?.intValue
+            if code == 8 || code == 2483 {
+                pageOnlyFailStreak = 0
+                return
+            }
+            if let s = status, s < 0 {
+                unhealthy = true
+                reason = "status=\(s)"
+            } else if status == 200 {
+                if let diag = obj["diag"] as? [String: Any] {
+                    let len = (diag["len"] as? NSNumber)?.intValue ?? -1
+                    let vc = (diag["vc"] as? NSNumber)?.boolValue ?? false
+                    let nilType = (diag["nil"] as? String) ?? ""
+                    if len == 0 || vc || nilType.localizedCaseInsensitiveContains("verify") {
+                        unhealthy = true
+                        reason = "search diag len=\(len) vc=\(vc) nil=\(nilType)"
+                    }
+                } else if let msg = obj["msg"] as? String,
+                          msg.hasPrefix("DIAG "),
+                          (msg.contains("len=0") || msg.localizedCaseInsensitiveContains("verify")) {
+                    unhealthy = true
+                    reason = "search \(msg)"
+                } else if code == nil,
+                          (body.contains("/profile/other/") && (obj["user"] is NSNull || obj["uid"] is NSNull))
+                          || (body.contains("/aweme/detail/") && obj["item"] is NSNull) {
+                    unhealthy = true
+                    reason = "empty200"
+                }
+            }
+        } else {
+            unhealthy = true
+            reason = data == nil ? "call-throw" : "bad-json"
+        }
+
+        if !unhealthy {
+            pageOnlyFailStreak = 0
+            return
+        }
+        pageOnlyFailStreak += 1
+        DYLiveModel.log("DDPAGE unhealthy streak=\(pageOnlyFailStreak) reason=\(reason)")
+        guard pageOnlyFailStreak >= 2, Date().timeIntervalSince(lastPageSelfHeal) >= 30 else { return }
+        pageOnlyFailStreak = 0
+        lastPageSelfHeal = Date()
+        DYLiveModel.log("DDPAGE self-heal reload reason=\(reason)")
+        ready = false
+        pageFailCount = 0
+        markSignPending()
+        web.load(URLRequest(url: startURL))
     }
 
     private var refreshIndex = 1
@@ -1606,6 +1675,8 @@ final class DouyinBridge: NSObject, ObservableObject, WKNavigationDelegate {
       uid: ddStableID(c.user && c.user.uid),
       replyTo: ddStableID(c.reply_to_reply_id),
       replyToName: c.reply_to_username || null,
+      replyToSec: (typeof c.reply_to_user_sec_uid === 'string' && c.reply_to_user_sec_uid) || (typeof c.reply_to_sec_uid === 'string' && c.reply_to_sec_uid) || null,
+      replyToUID: ddStableID(c.reply_to_userid),
       mentions: ddMentions(c)
     });
     // insert_ids 定位楼中楼时，那条回复挂在一级评论的 reply_comment 里
@@ -2197,6 +2268,10 @@ struct DYUpstreamFeedScreen: DYRecommendFeedHost {
     /// 顶栏「我的」按钮用的账号头像
     @State private var myUser: DYUser?
     @State private var authorTarget: DYAweme.Author?
+    /// 真正驱动作者页 sheet 的目标：从评论区同帧收起并打开作者时顺延 320ms，避开 UIKit 弹窗切换冲突
+    @State private var presentedAuthor: DYAweme.Author?
+    @State private var pendingAuthorTask: Task<Void, Never>?
+    @State private var commentsActiveFlag = false
     @Environment(\.horizontalSizeClass) private var hSize
     @Environment(\.verticalSizeClass) private var vSize
     @State private var showMessages = false
@@ -2604,11 +2679,30 @@ struct DYUpstreamFeedScreen: DYRecommendFeedHost {
             enterFeedLive(room)
         })
         .onChange(of: showComments) { _, shown in
+            commentsActiveFlag = shown
             if shown {
                 searchSession = nil
                 commentRailSettle = false
             } else {
                 settleCommentRail()
+            }
+        }
+        .onChange(of: authorTarget) { _, target in
+            pendingAuthorTask?.cancel()
+            pendingAuthorTask = nil
+            guard let target else {
+                presentedAuthor = nil
+                return
+            }
+            if showComments || commentsActiveFlag || commentRailSettle {
+                pendingAuthorTask = Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(320))
+                    guard !Task.isCancelled, authorTarget == target else { return }
+                    pendingAuthorTask = nil
+                    presentedAuthor = target
+                }
+            } else {
+                presentedAuthor = target
             }
         }
         .environment(\.dyOpenCommentAuthor, { a in showComments = false; authorTarget = a })
@@ -2902,14 +2996,16 @@ struct DYUpstreamFeedScreen: DYRecommendFeedHost {
         // 沉浸模式同时藏时间 / 信号（根视图按 DDStatusBarPolicy 藏）
         .onChange(of: statusBarHidden, initial: true) { _, on in DDStatusBarPolicy.shared.immersive = on }
         .onChange(of: coverStatusHidden, initial: true) { _, on in DDStatusBarPolicy.shared.concept = on }
-        .onDisappear { DDStatusBarPolicy.shared.immersive = false; DDStatusBarPolicy.shared.concept = false }
+        .onDisappear { pendingAuthorTask?.cancel(); pendingAuthorTask = nil; DDStatusBarPolicy.shared.immersive = false; DDStatusBarPolicy.shared.concept = false }
         .fullScreenCover(isPresented: $showMine, onDismiss: { DDPlayback.shared.releaseCover() }) {
             DYMineScreen(bridge: bridge,
                          onLogin: { reloadAfterLogin() },
                          onAuthor: { a in authorTarget = a.author })
                 .onAppear { DDPlayback.shared.pauseAll(reason: .cover) }
         }
-        .sheet(item: $authorTarget) { a in
+        .sheet(item: $presentedAuthor, onDismiss: {
+            if presentedAuthor == nil { authorTarget = nil }
+        }) { a in
             NavigationStack {
                 DYAuthorScreen(bridge: bridge, author: a, onWeb: { u in web = DYWebTarget(url: u) })
             }
@@ -7298,15 +7394,29 @@ struct DYCommentPanel: View {
         }
     }
 
-    /// 楼中楼回复的是哪位：先在已加载的回复里按被回复评论的 cid 找，找不到再用接口给的昵称。
+    /// 楼中楼回复的是哪位：先在已加载的回复里按被回复评论的 cid 找，找不到再用接口给的昵称与 ID。
     /// 直接回一级评论（没有 reply_to_reply_id）不标，上下文本来就是那条一级评论。
-    private func replyTargetName(_ c: DYComment) -> String? {
-        if c.replyTo != nil, let t = pending[c.id]?.replyTarget, !t.name.isEmpty { return t.name }
+    private func replyTarget(_ c: DYComment) -> (name: String, author: DYAweme.Author?)? {
+        if c.replyTo != nil, let t = pending[c.id]?.replyTarget, !t.name.isEmpty {
+            let a = (t.sec?.isEmpty == false || t.uid?.isEmpty == false)
+                ? DYAweme.Author(name: t.name, avatar: t.avatar, secUid: t.sec, uid: t.uid) : nil
+            return (t.name, a)
+        }
         guard let to = c.replyTo, !to.isEmpty, to != c.parent else { return nil }
         var pool = c.parent.flatMap { replies[$0] } ?? []
         if pool.isEmpty { pool = replies.values.flatMap { $0 } }
-        if let hit = pool.first(where: { $0.id == to }), !hit.name.isEmpty { return hit.name }
-        if let n = c.replyToName, !n.isEmpty { return n }
+        if let hit = pool.first(where: { $0.id == to }), !hit.name.isEmpty {
+            let sec = (hit.sec?.isEmpty == false) ? hit.sec : c.replyToSec
+            let uid = (hit.uid?.isEmpty == false) ? hit.uid : c.replyToUID
+            let a = (sec?.isEmpty == false || uid?.isEmpty == false)
+                ? DYAweme.Author(name: hit.name, avatar: hit.avatar, secUid: sec, uid: uid) : nil
+            return (hit.name, a)
+        }
+        if let n = c.replyToName, !n.isEmpty {
+            let a = (c.replyToSec?.isEmpty == false || c.replyToUID?.isEmpty == false)
+                ? DYAweme.Author(name: n, avatar: nil, secUid: c.replyToSec, uid: c.replyToUID) : nil
+            return (n, a)
+        }
         return nil
     }
 
@@ -7349,10 +7459,18 @@ struct DYCommentPanel: View {
                             .background(Capsule().fill(theme.status.danger.color(for: scheme)))
                             .accessibilityIdentifier("douyin.comment.authorBadge")
                     }
-                    if let to = replyTargetName(c) {
+                    if let target = replyTarget(c) {
                         Image(systemName: "arrowtriangle.right.fill").font(.system(size: 7))
-                        Text(to).font(.caption.weight(.semibold)).lineLimit(1)
+                        if openCommentAuthor != nil, !DYPendingSend.isLocal(c.id), let toAuthor = target.author {
+                            Button { openAuthorOrResolve(toAuthor) } label: {
+                                Text(target.name).font(.caption.weight(.semibold)).lineLimit(1)
+                            }
+                            .buttonStyle(.plain)
                             .accessibilityIdentifier("douyin.comment.replyto")
+                        } else {
+                            Text(target.name).font(.caption.weight(.semibold)).lineLimit(1)
+                                .accessibilityIdentifier("douyin.comment.replyto")
+                        }
                     }
                 }
                 .foregroundStyle(.themeTextSecondary)
@@ -7520,14 +7638,18 @@ struct DYCommentPanel: View {
     }
 
     private func openMention(_ mention: DYComment.Mention, label: String) {
-        guard let open = openCommentAuthor else { return }
         let clean = (label.hasPrefix("@") ? String(label.dropFirst()) : label).trimmingCharacters(in: .whitespaces)
         let author = DYAweme.Author(name: clean, avatar: nil, secUid: mention.sec, uid: mention.uid)
-        if let sec = mention.sec, !sec.isEmpty {
+        openAuthorOrResolve(author)
+    }
+
+    private func openAuthorOrResolve(_ author: DYAweme.Author) {
+        guard let open = openCommentAuthor else { return }
+        if let sec = author.secUid, !sec.isEmpty {
             open(author)
             return
         }
-        guard let uid = mention.uid, !uid.isEmpty, !clean.isEmpty else { return }
+        guard let uid = author.uid, !uid.isEmpty, !author.name.isEmpty else { return }
         Task {
             if let resolved = await bridge.resolveAuthorSec(author) {
                 open(resolved)

@@ -382,6 +382,9 @@ fileprivate struct DYRawComment: Decodable {
     let reply_id: DYFlexID?
     let reply_to_reply_id: DYFlexID?
     let reply_to_username: String?
+    let reply_to_userid: DYFlexID?
+    let reply_to_user_sec_uid: String?
+    let reply_to_sec_uid: String?
     let text_extra: [DYRawTextExtra]?
     let reply_comment: [DYRawComment]?
 
@@ -411,12 +414,14 @@ fileprivate struct DYRawComment: Decodable {
             guard sec != nil || uid != nil else { return nil }
             return DYComment.Mention(start: start, end: end, sec: sec, uid: uid)
         }
+        let replyToSec = [reply_to_user_sec_uid, reply_to_sec_uid].compactMap { $0 }.first { !$0.isEmpty }
         return DYComment(id: cid?.value ?? "", text: text ?? "", name: user?.nickname ?? "",
                          avatar: user?.avatar_thumb?.url_list?.first, digg: digg_count ?? 0,
                          time: create_time ?? 0, replies: topLevel ? (reply_comment_total ?? 0) : 0, ip: ip_label,
                          sec: user?.sec_uid, userDigged: user_digged ?? 0, images: images, sticker: stk,
                          pinned: nil, parent: reply_id?.value, uid: user?.uid?.value, replyTo: reply_to_reply_id?.value,
-                         replyToName: reply_to_username, mentions: mentions)
+                         replyToName: reply_to_username, replyToSec: replyToSec, replyToUID: reply_to_userid?.value,
+                         mentions: mentions)
     }
 }
 

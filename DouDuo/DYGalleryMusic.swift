@@ -147,6 +147,44 @@ struct DYImageGallery: View {
     @State private var playbackID = UUID()
     @State private var prefetchTask: Task<Void, Never>?
     @State private var page = 0
+    @State private var zoomScale: CGFloat = 1
+    @State private var zoomBase: CGFloat = 1
+    @State private var zoomOffset: CGSize = .zero
+    @State private var dragBase: CGSize = .zero
+    @State private var viewer: DYPhotoViewerTarget?
+    @State private var savingCurrent = false
+
+    private var isZoomed: Bool { zoomScale > 1.02 }
+
+    private func resetZoom() {
+        zoomScale = 1
+        zoomBase = 1
+        zoomOffset = .zero
+        dragBase = .zero
+    }
+
+    private func clampedOffset(_ raw: CGSize, scale: CGFloat, in size: CGSize) -> CGSize {
+        guard scale > 1.001, size.width > 1, size.height > 1 else { return .zero }
+        let maxX = max(0, size.width * (scale - 1) / 2)
+        let maxY = max(0, size.height * (scale - 1) / 2)
+        return CGSize(width: min(maxX, max(-maxX, raw.width)), height: min(maxY, max(-maxY, raw.height)))
+    }
+
+    private func saveCurrentImage(at index: Int) {
+        guard !savingCurrent, images.indices.contains(index), let url = URL(string: images[index]) else { return }
+        savingCurrent = true
+        DYActionHUD.show("正在保存当前图片…", icon: "arrow.down.to.line", haptic: false)
+        Task {
+            defer { savingCurrent = false }
+            do {
+                try await DYSaver.saveSingleImage(url: url)
+                UINotificationFeedbackGenerator().notificationOccurred(.success)
+                DYActionHUD.show("已保存当前图片", icon: "checkmark.circle.fill", haptic: false)
+            } catch {
+                DYActionHUD.show(error.localizedDescription, icon: "exclamationmark.triangle")
+            }
+        }
+    }
 
     private func liveURL(at index: Int) -> URL? {
         guard liveVideos.indices.contains(index), !liveVideos[index].isEmpty else { return nil }
@@ -177,24 +215,100 @@ struct DYImageGallery: View {
         }
     }
 
-    var body: some View {
-        TabView(selection: $page) {
-            ForEach(Array(images.enumerated()), id: \.offset) { index, s in
-                ZStack {
-                    CachedAsyncImage(url: URL(string: s)) { img in
-                        img.resizable().scaledToFit()
-                    } placeholder: {
-                        ProgressView()
-                    }
-                    // 实况照片：当前这一页循环播放配套短视频（静音，背景音乐照常），出画面后淡入盖住静态图
-                    if let live = liveURL(at: index), isActive, page == index {
-                        DYLiveClipView(url: live)
-                    }
-                }
-                .tag(index)
+    private func galleryPage(index: Int, urlString: String, size: CGSize) -> some View {
+        ZStack {
+            CachedAsyncImage(url: URL(string: urlString)) { img in
+                img.resizable().scaledToFit()
+            } placeholder: {
+                ProgressView()
+            }
+            // 实况照片：当前这一页循环播放配套短视频（静音，背景音乐照常），出画面后淡入盖住静态图
+            if let live = liveURL(at: index), isActive, page == index {
+                DYLiveClipView(url: live)
             }
         }
-        .tabViewStyle(.page(indexDisplayMode: hidesIndex ? .never : .always))
+        .scaleEffect(page == index ? zoomScale : 1)
+        .offset(page == index ? zoomOffset : .zero)
+        .frame(width: size.width, height: size.height)
+        .clipped()
+        .contentShape(Rectangle())
+        .contextMenu {
+            Button("保存当前图片", systemImage: "square.and.arrow.down") {
+                saveCurrentImage(at: index)
+            }
+            .disabled(savingCurrent)
+            .accessibilityIdentifier("douyin.gallery.saveSingle")
+            Button("全屏查看大图", systemImage: "arrow.up.left.and.arrow.down.right") {
+                let urls = images.compactMap(URL.init(string:))
+                if !urls.isEmpty {
+                    viewer = DYPhotoViewerTarget(urls: urls, start: min(index, urls.count - 1))
+                }
+            }
+            .accessibilityIdentifier("douyin.gallery.viewer")
+        }
+        .tag(index)
+    }
+
+    private var zoomResetPill: some View {
+        Button {
+            withAnimation(.snappy(duration: 0.22)) { resetZoom() }
+        } label: {
+            Label("\(String(format: "%.1f×", zoomScale)) 还原", systemImage: "arrow.down.right.and.arrow.up.left")
+                .font(.caption.weight(.bold)).monospacedDigit()
+                .foregroundStyle(.white)
+                .padding(.horizontal, 10)
+                .frame(minHeight: 32)
+                .background(.black.opacity(0.45), in: .capsule)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .padding(.leading, 14)
+        .padding(.top, DYDuoMetrics.isDuoHardware ? 66 : DYDuoMetrics.windowSafeTop + 56)
+        .accessibilityIdentifier("douyin.gallery.zoomReset")
+    }
+
+    var body: some View {
+        GeometryReader { geo in
+            TabView(selection: $page) {
+                ForEach(Array(images.enumerated()), id: \.offset) { index, s in
+                    galleryPage(index: index, urlString: s, size: geo.size)
+                }
+            }
+            .tabViewStyle(.page(indexDisplayMode: hidesIndex ? .never : .always))
+            .simultaneousGesture(
+                MagnifyGesture()
+                    .onChanged { v in
+                        let next = min(4.0, max(0.9, zoomBase * v.magnification))
+                        zoomScale = next
+                        zoomOffset = clampedOffset(zoomOffset, scale: next, in: geo.size)
+                    }
+                    .onEnded { _ in
+                        if zoomScale < 1.05 {
+                            withAnimation(.snappy(duration: 0.22)) { resetZoom() }
+                        } else {
+                            zoomScale = min(4.0, zoomScale)
+                            zoomBase = zoomScale
+                            zoomOffset = clampedOffset(zoomOffset, scale: zoomScale, in: geo.size)
+                            dragBase = zoomOffset
+                        }
+                    }
+            )
+            .highPriorityGesture(
+                DragGesture(minimumDistance: 6)
+                    .onChanged { v in
+                        let raw = CGSize(width: dragBase.width + v.translation.width,
+                                         height: dragBase.height + v.translation.height)
+                        zoomOffset = clampedOffset(raw, scale: zoomScale, in: geo.size)
+                    }
+                    .onEnded { _ in dragBase = zoomOffset },
+                including: isZoomed ? .all : .subviews
+            )
+            .overlay(alignment: .topLeading) {
+                if isActive, isZoomed {
+                    zoomResetPill
+                }
+            }
+        }
         .overlay {
             if isActive && audio.userPaused {
                 Image(systemName: "play.fill")
@@ -204,13 +318,19 @@ struct DYImageGallery: View {
                     .allowsHitTesting(false)
             }
         }
-        // simultaneous：不抢 TabView 左右翻图的滑动；双击点赞优先，单击暂停/继续音乐
+        // simultaneous：不抢 TabView 左右翻图的滑动；放大态双击还原 1×，未放大双击点赞，单击暂停/继续音乐
         .simultaneousGesture(TapGesture(count: 2).exclusively(before: TapGesture(count: 1)).onEnded { value in
             switch value {
-            case .first: onDoubleTap?()
+            case .first:
+                if isZoomed {
+                    withAnimation(.snappy(duration: 0.22)) { resetZoom() }
+                } else {
+                    onDoubleTap?()
+                }
             case .second: audio.togglePause()
             }
         })
+        .dyPhotoViewer($viewer)
         .accessibilityIdentifier("douyin.gallery")
         .onAppear {
             let uncovered = DDPlayback.shared.isUncovered(level: coverLevel)
@@ -229,7 +349,9 @@ struct DYImageGallery: View {
             DDPlayback.shared.unregister(playbackID)
             audio.teardown()
         }
+        .onChange(of: page) { _, _ in if isZoomed { resetZoom() } }
         .onChange(of: isActive) { _, active in
+            if !active && isZoomed { resetZoom() }
             syncAudio(url: musicURL, active: active, muted: muted)
             if active { prefetch() }
         }

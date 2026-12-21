@@ -47,8 +47,10 @@ final class DYPhotoPagerController: UIViewController, UIPageViewControllerDataSo
                                             options: [.interPageSpacing: 20])
     private let backdrop = UIView()
     private let closeButton = UIButton(type: .system)
+    private let saveButton = UIButton(type: .system)
     private let counter = UILabel()
     private var chromeHidden = false
+    private var saving = false
 
     init(urls: [URL], fallbacks: [Data?] = [], start: Int, tapToClose: Bool = false, onClose: @escaping () -> Void) {
         self.tapToClose = tapToClose
@@ -93,6 +95,18 @@ final class DYPhotoPagerController: UIViewController, UIPageViewControllerDataSo
         closeButton.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(closeButton)
 
+        var saveCfg = UIButton.Configuration.filled()
+        saveCfg.image = UIImage(systemName: "arrow.down.to.line", withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .semibold))
+        saveCfg.baseForegroundColor = .white
+        saveCfg.baseBackgroundColor = UIColor.black.withAlphaComponent(0.45)
+        saveCfg.cornerStyle = .capsule
+        saveButton.configuration = saveCfg
+        saveButton.accessibilityLabel = "保存到相册"
+        saveButton.accessibilityIdentifier = "douyin.photo.save"
+        saveButton.addAction(UIAction { [weak self] _ in self?.saveCurrent() }, for: .touchUpInside)
+        saveButton.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(saveButton)
+
         counter.textColor = .white
         counter.font = .preferredFont(forTextStyle: .subheadline)
         counter.translatesAutoresizingMaskIntoConstraints = false
@@ -106,6 +120,10 @@ final class DYPhotoPagerController: UIViewController, UIPageViewControllerDataSo
             closeButton.leadingAnchor.constraint(equalTo: g.leadingAnchor, constant: 16),
             closeButton.widthAnchor.constraint(equalToConstant: 40),
             closeButton.heightAnchor.constraint(equalToConstant: 40),
+            saveButton.topAnchor.constraint(equalTo: g.topAnchor, constant: 12),
+            saveButton.trailingAnchor.constraint(equalTo: g.trailingAnchor, constant: -16),
+            saveButton.widthAnchor.constraint(equalToConstant: 40),
+            saveButton.heightAnchor.constraint(equalToConstant: 40),
             counter.centerXAnchor.constraint(equalTo: view.centerXAnchor),
             counter.centerYAnchor.constraint(equalTo: closeButton.centerYAnchor),
         ])
@@ -130,7 +148,29 @@ final class DYPhotoPagerController: UIViewController, UIPageViewControllerDataSo
         chromeHidden.toggle()
         UIView.animate(withDuration: 0.2) {
             self.closeButton.alpha = self.chromeHidden ? 0 : 1
+            self.saveButton.alpha = self.chromeHidden ? 0 : 1
             self.counter.alpha = self.chromeHidden ? 0 : 1
+        }
+    }
+
+    private func saveCurrent() {
+        guard !saving, urls.indices.contains(index) else { return }
+        saving = true
+        saveButton.isEnabled = false
+        let currentURL = urls[index]
+        let shownImage = (pager.viewControllers?.first as? DYPhotoPage)?.currentImage
+        Task { @MainActor [weak self] in
+            defer {
+                self?.saving = false
+                self?.saveButton.isEnabled = true
+            }
+            do {
+                try await DYSaver.saveSingleImage(url: currentURL, fallbackImage: shownImage)
+                UINotificationFeedbackGenerator().notificationOccurred(.success)
+                DYActionHUD.show("图片已保存到相册", icon: "checkmark.circle.fill", haptic: false)
+            } catch {
+                DYActionHUD.show(error.localizedDescription, icon: "exclamationmark.triangle")
+            }
         }
     }
 
@@ -139,6 +179,7 @@ final class DYPhotoPagerController: UIViewController, UIPageViewControllerDataSo
         backdrop.alpha = 1 - min(max(f, 0), 1) * 0.9
         let chrome: CGFloat = chromeHidden ? 0 : (f > 0.02 ? 0 : 1)
         closeButton.alpha = chrome
+        saveButton.alpha = chrome
         counter.alpha = chrome
     }
 
@@ -172,6 +213,7 @@ final class DYPhotoPage: UIViewController, UIScrollViewDelegate, UIGestureRecogn
     var onSingleTap: (() -> Void)?
     var onDismissProgress: ((CGFloat) -> Void)?
     var onDismiss: (() -> Void)?
+    var currentImage: UIImage? { imageView.image }
 
     private let scroll = UIScrollView()
     private let imageView = UIImageView()

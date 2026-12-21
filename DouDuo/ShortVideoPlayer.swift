@@ -730,9 +730,7 @@ struct PlayerPage: View {
                 seekHUD
             }
             if !usesClassicVideoLayout && !cleanScreen && isActive && !isPlaying && (player != nil || vlc != nil) && !seeking {
-                Image(systemName: "play.fill").font(.system(size: 52 * ui)).foregroundStyle(.white.opacity(0.9))
-                    .themeShadow(.mediaLabel)
-                    .allowsHitTesting(false)
+                pausedIndicator
             }
         }
         .overlay(alignment: .topLeading) {
@@ -1246,7 +1244,13 @@ struct PlayerPage: View {
     private var gestures: some View {
         PlayerGestureView(
             onSingleTap: { togglePlay() },
-            onDoubleTap: { _, _ in onDoubleTap?() },
+            onDoubleTap: { _, _ in
+                if isZoomed {
+                    withAnimation(.snappy(duration: 0.22)) { resetZoom() }
+                } else {
+                    onDoubleTap?()
+                }
+            },
             onLongPress: { pressing in handleLongPress(pressing) },
             // 下滑：锁住本条视频的 2 倍速（不写设置、不影响下一条）
             onLongPressLock: { lockedBoost = true },
@@ -1270,6 +1274,26 @@ struct PlayerPage: View {
             onPinchEnded: { scale in endPinch(finalScale: scale) },
             onPinchCancelled: { cancelPinch() }
         )
+    }
+
+    private var pausedIndicator: some View {
+        VStack(spacing: 10) {
+            Image(systemName: "play.fill")
+                .font(.system(size: 52 * ui))
+                .foregroundStyle(.white.opacity(usesClassicVideoLayout ? 0.75 : 0.9))
+                .themeShadow(.mediaLabel)
+            if duration.isFinite, duration > 0 {
+                DDClockReader(clock: clock) { cur in
+                    Text("\(fmt(cur)) / \(fmt(duration))")
+                        .font(.caption.weight(.semibold)).monospacedDigit()
+                        .foregroundStyle(.white.opacity(0.92))
+                        .padding(.horizontal, 10).padding(.vertical, 4)
+                        .background(.black.opacity(0.45), in: .capsule)
+                }
+                .accessibilityIdentifier("douyin.video.pausedTime")
+            }
+        }
+        .allowsHitTesting(false)
     }
 
     private var zoomResetButton: some View {
@@ -1311,7 +1335,7 @@ struct PlayerPage: View {
                                                        videoAspect: videoAspect, fills: fillsVideoPlane,
                                                        raisesFit: !showsVideoAboveComments))
                 if !cleanScreen && isActive && !isPlaying && (player != nil || vlc != nil) && !seeking {
-                    Image(systemName: "play.fill").font(.system(size: 52 * ui)).foregroundStyle(.white.opacity(0.75))
+                    pausedIndicator
                 }
             }
             .frame(width: geometry.size.width, height: geometry.size.height)

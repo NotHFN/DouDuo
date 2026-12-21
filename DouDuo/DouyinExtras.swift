@@ -1,6 +1,7 @@
 // 抖多扩展功能：搜索 / 我的（喜欢·收藏·历史·稍后再看）/ 关注 / 作者主页 / 弹幕 / 楼中楼 / 保存到相册
 // 全部接口都走隐藏签名页（DouyinBridge.call），和推荐流同一套签名，不逆向。
 import SwiftUI
+import UIKit
 import Combine
 import AVFoundation
 import Photos
@@ -40,6 +41,8 @@ struct DYUser: Decodable, Equatable {
     let ip: String?
     /// 仅「我的」页使用。作者页不读取，避免把别人的封面画进当前资料卡。
     let cover: String?
+    /// 抖音号（优先 unique_id，缺省回退 short_id）
+    var uniqueID: String? = nil
 }
 
 /// 评论表情（抖音官方表情包）
@@ -820,7 +823,8 @@ extension DouyinBridge {
       return first(item);
     };
     const umap = u => u ? ({ name: u.nickname || '', avatar: first(u.avatar_larger) || first(u.avatar_thumb), signature: u.signature || '',
-      secUid: u.sec_uid || '', uid: u.uid ? String(u.uid) : '', followers: u.follower_count || u.mplatform_followers_count || 0, following: u.following_count || 0,
+      secUid: u.sec_uid || '', uid: u.uid ? String(u.uid) : '', uniqueID: (u.unique_id && String(u.unique_id)) || (u.short_id && String(u.short_id)) || null,
+      followers: u.follower_count || u.mplatform_followers_count || 0, following: u.following_count || 0,
       likes: u.total_favorited || 0, works: u.aweme_count || 0, ip: u.ip_location || null,
       cover: coverOf(u.cover_url) || coverOf(u.white_cover_url) }) : null;
     """#
@@ -1016,6 +1020,8 @@ extension DouyinBridge {
       parent: ddStableID(c.reply_id),
       replyTo: ddStableID(c.reply_to_reply_id),
       replyToName: c.reply_to_username || null,
+      replyToSec: (typeof c.reply_to_user_sec_uid === 'string' && c.reply_to_user_sec_uid) || (typeof c.reply_to_sec_uid === 'string' && c.reply_to_sec_uid) || null,
+      replyToUID: ddStableID(c.reply_to_userid),
       mentions: ddMentions(c) }));
     return JSON.stringify({ status: r.s, items, cursor: d.cursor || 0, hasMore: !!d.has_more, msg: null });
     """#
@@ -1316,6 +1322,28 @@ enum DYSaver {
         throw lastError
     }
 
+    static func saveSingleImage(url: URL, fallbackImage: UIImage? = nil) async throws {
+        let st = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
+        guard st == .authorized || st == .limited else { throw SaveError.denied }
+        let data: Data
+        if let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" {
+            do {
+                data = try await download(url)
+            } catch {
+                if Task.isCancelled { throw error }
+                guard let fallback = fallbackImage?.jpegData(compressionQuality: 0.95) else { throw error }
+                data = fallback
+            }
+        } else if let fallback = fallbackImage?.jpegData(compressionQuality: 0.95) {
+            data = fallback
+        } else {
+            throw SaveError.noURL
+        }
+        try await PHPhotoLibrary.shared().performChanges {
+            PHAssetCreationRequest.forAsset().addResource(with: .photo, data: data, options: nil)
+        }
+    }
+
     private static func candidateVideoURLs(_ a: DYAweme) -> [URL] {
         var raw: [String?] = [a.play]
         if let gears = a.gears {
@@ -1584,6 +1612,14 @@ struct DYGrid: View {
                 if !a.images.isEmpty {
                     Image(systemName: "photo.on.rectangle").font(.caption).foregroundStyle(.white).padding(6)
                         .shadow(radius: 2)
+                } else if a.duration.isFinite, a.duration >= 1 {
+                    Text(DYFormat.clock(a.duration))
+                        .font(.system(size: 10, weight: .semibold)).monospacedDigit()
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 5).padding(.vertical, 2)
+                        .background(Color.black.opacity(0.55), in: .rect(cornerRadius: 4))
+                        .padding(5)
+                        .accessibilityIdentifier("douyin.grid.duration")
                 }
             }
             .overlay(alignment: .bottomLeading) {
@@ -3501,12 +3537,23 @@ struct DYUserHeader: View {
     var onFollowers: (() -> Void)? = nil
     /// 自己的主页：名字旁加倒三角，点开账号管理（同官方 App）
     var onAccounts: (() -> Void)? = nil
+    /// 点头像查看大图（传了回调才可点）
+    var onAvatarTap: (() -> Void)? = nil
+    @State private var sigExpanded = false
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 14) {
-                CachedAsyncImage(url: user.avatar.flatMap(URL.init(string:))) { img in img.resizable().scaledToFill() }
+                let avatarView = CachedAsyncImage(url: user.avatar.flatMap(URL.init(string:))) { img in img.resizable().scaledToFill() }
                     placeholder: { Color.primary.opacity(0.1) }
                     .frame(width: 72, height: 72).clipShape(Circle())
+                if let onAvatarTap, user.avatar != nil {
+                    Button(action: onAvatarTap) { avatarView }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("查看高清头像")
+                        .accessibilityIdentifier("douyin.header.avatar")
+                } else {
+                    avatarView
+                }
                 VStack(alignment: .leading, spacing: 4) {
                     if let onAccounts {
                         Button(action: onAccounts) {
@@ -3526,6 +3573,23 @@ struct DYUserHeader: View {
                     } else {
                         Text(user.name).font(.title3.weight(.bold)).foregroundStyle(Color.primary)
                     }
+                    if let uid = user.uniqueID, !uid.isEmpty {
+                        Button {
+                            UIPasteboard.general.string = uid
+                            DYActionHUD.show("已复制抖音号", icon: "doc.on.doc")
+                        } label: {
+                            HStack(spacing: 4) {
+                                Text("抖音号：\(uid)")
+                                Image(systemName: "doc.on.doc")
+                                    .font(.system(size: 10))
+                            }
+                            .font(.caption)
+                            .foregroundStyle(Color.primary.opacity(0.6))
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("douyin.header.uniqueID")
+                    }
                     if let ip = user.ip, !ip.isEmpty {
                         Text(ip).font(.caption).foregroundStyle(Color.primary.opacity(0.55))
                     }
@@ -3538,7 +3602,20 @@ struct DYUserHeader: View {
                 stat(user.works, "作品")
             }
             if !user.signature.isEmpty {
-                Text(user.signature).font(.footnote).foregroundStyle(Color.primary.opacity(0.75)).lineLimit(3)
+                Text(user.signature)
+                    .font(.footnote)
+                    .foregroundStyle(Color.primary.opacity(0.75))
+                    .lineLimit(sigExpanded ? nil : 3)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+                    .onTapGesture { withAnimation(.snappy(duration: 0.2)) { sigExpanded.toggle() } }
+                    .contextMenu {
+                        Button("复制简介", systemImage: "doc.on.doc") {
+                            UIPasteboard.general.string = user.signature
+                            DYActionHUD.show("已复制简介", icon: "doc.on.doc")
+                        }
+                    }
+                    .accessibilityIdentifier("douyin.header.signature")
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -3596,20 +3673,34 @@ struct DYAuthorScreen: View {
     @State private var blockBusy = false
     @State private var confirmBlock = false
     @State private var player: DYAuthorPlay?
+    @State private var avatarPhoto: DYPhotoViewerTarget?
     @State private var compactTitle = false
+
+    private func openAvatarViewer() {
+        guard let raw = user?.avatar ?? author.avatar, let url = URL(string: raw) else { return }
+        avatarPhoto = DYPhotoViewerTarget(urls: [url], start: 0, tapToClose: true)
+    }
 
     private var authorHeader: some View {
         VStack(alignment: .leading, spacing: 12) {
             if let u = user {
-                DYUserHeader(user: u)
+                DYUserHeader(user: u, onAvatarTap: { openAvatarViewer() })
             } else {
                 // 资料接口仍在加载或被风控拦截时，先用已有头像与昵称兜底，避免整块头部空白
                 if !author.name.isEmpty || author.avatar != nil {
                     HStack(spacing: 14) {
-                        CachedAsyncImage(url: author.avatar.flatMap(URL.init(string:))) { img in
+                        let avatarView = CachedAsyncImage(url: author.avatar.flatMap(URL.init(string:))) { img in
                             img.resizable().scaledToFill()
                         } placeholder: { Color.primary.opacity(0.1) }
                         .frame(width: 72, height: 72).clipShape(Circle())
+                        if author.avatar != nil {
+                            Button(action: openAvatarViewer) { avatarView }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("查看高清头像")
+                                .accessibilityIdentifier("douyin.header.avatar")
+                        } else {
+                            avatarView
+                        }
                         Text(author.name.isEmpty ? "用户主页" : author.name)
                             .font(.title3.weight(.bold))
                             .foregroundStyle(Color.primary)
@@ -3677,7 +3768,8 @@ struct DYAuthorScreen: View {
         .padding(.horizontal, 16)
         .background(Color.ddBackground)
         .dyEdgeBack(enabled: edgeBackEnabled) { close() }
-        .dyRightSwipeBack(enabled: edgeBackEnabled && player == nil) { close() }
+        .dyRightSwipeBack(enabled: edgeBackEnabled && player == nil && avatarPhoto == nil) { close() }
+        .dyPhotoViewer($avatarPhoto)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("douyin.author.panel")
         .navigationBarBackButtonHidden()
@@ -3705,8 +3797,8 @@ struct DYAuthorScreen: View {
             }
             ToolbarItem(placement: .primaryAction) { followButton }
                 .dyVerticalPreferred()
-            if canBlock {
-                ToolbarItem(placement: .primaryAction) { blockMenu }
+            if hasMoreActions {
+                ToolbarItem(placement: .primaryAction) { moreMenu }
                     .dyVerticalPreferred()
             }
         }
@@ -3789,11 +3881,27 @@ struct DYAuthorScreen: View {
         return sec != me
     }
 
-    private var blockMenu: some View {
+    private var authorShareURL: String? {
+        guard let s = author.secUid, !s.isEmpty else { return nil }
+        return "https://www.douyin.com/user/\(s)"
+    }
+
+    private var hasMoreActions: Bool { authorShareURL != nil || canBlock }
+
+    private var moreMenu: some View {
         Menu {
-            Button(blocked ? "解除拉黑" : "拉黑", systemImage: blocked ? "hand.raised.slash" : "hand.raised") { confirmBlock = true }
-                .disabled(blockBusy)
-                .accessibilityIdentifier("douyin.author.block")
+            if let share = authorShareURL {
+                Button("复制主页链接", systemImage: "link") {
+                    UIPasteboard.general.string = share
+                    DYActionHUD.show("已复制主页链接", icon: "link")
+                }
+                .accessibilityIdentifier("douyin.author.copyLink")
+            }
+            if canBlock {
+                Button(blocked ? "解除拉黑" : "拉黑", systemImage: blocked ? "hand.raised.slash" : "hand.raised") { confirmBlock = true }
+                    .disabled(blockBusy)
+                    .accessibilityIdentifier("douyin.author.block")
+            }
         } label: {
             Image(systemName: "ellipsis")
         }
