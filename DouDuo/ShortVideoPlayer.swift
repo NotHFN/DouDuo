@@ -486,10 +486,15 @@ struct PlayerPage: View {
     var onHorizontalDrag: ((CGFloat, CGFloat) -> Void)? = nil
     var onHorizontalDragEnd: ((CGFloat, CGFloat, CGFloat, Bool) -> Void)? = nil
     var onRightEdgeSwipeLeft: (() -> Void)? = nil
-    /// 简洁 / 极简 / 概念简洁：隐藏底部进度条，进度改画在模块入口（概念简洁是导航胶囊）外圈
+    /// 简洁 / 极简 / 概念简洁：隐藏底部进度条，进度改画在模块入口（概念简洁是导航胶囊）外圈；
+    /// 开启「左滑进博主主页」时恢复底部极细进度条负责拖动快进，让出全屏左滑手势。
     @AppStorage("douyin_chrome_mode_v1") private var chromeModeRaw = "classic"
-    private var progressOnRail: Bool {
+    @AppStorage(DYSwipeLeftProfile.key) private var swipeLeftProfile = DYSwipeLeftProfile.defaultOn
+    private var isRailChrome: Bool {
         offlineContext?.inLibrary != true && (chromeModeRaw == "minimal" || chromeModeRaw == "rail" || chromeModeRaw == "conceptRail" || chromeModeRaw == "conceptTikTok")
+    }
+    private var progressOnRail: Bool {
+        isRailChrome && !swipeLeftProfile
     }
     /// 上一次刷新「正在播放」信息的位置（约每秒一次）
     @State private var lastNowPlaying = -10.0
@@ -759,7 +764,9 @@ struct PlayerPage: View {
                     .accessibilityValue("\(Int(cur.isFinite ? cur : 0)) / \(Int(duration.isFinite ? duration : 0)) 秒")
                     .accessibilityIdentifier("douyin.progress")
                     .padding(chromeInsets)
-                    .padding(.bottom, DYDuoMetrics.mediaBottomPadding(bottomInset))
+                    .padding(.bottom, (isRailChrome && swipeLeftProfile && !cleanScreen)
+                             ? max(8, bottomInset - 18)
+                             : DYDuoMetrics.mediaBottomPadding(bottomInset))
                 }
             }
         }
@@ -1090,7 +1097,7 @@ struct PlayerPage: View {
     }
 
     private func pushRailProgress() {
-        guard isActive, progressOnRail || DYImmersiveState.shared.on else { return }
+        guard isActive, isRailChrome || progressOnRail || DYImmersiveState.shared.on else { return }
         let pos = seeking ? seekPreview : current
         DDRailProgress.shared.update(id: id, fraction: duration > 0 ? pos / duration : 0, seeking: seeking)
     }
@@ -1256,6 +1263,7 @@ struct PlayerPage: View {
             onHorizontalDrag: onHorizontalDrag,
             onHorizontalDragEnd: onHorizontalDragEnd,
             onRightEdgeSwipeLeft: onRightEdgeSwipeLeft,
+            fullScreenSwipeLeftOpensAuthor: swipeLeftProfile && onRightEdgeSwipeLeft != nil && !cleanScreen,
             isZoomed: isZoomed,
             onPinchBegan: { center, bounds in beginPinch(center: center, bounds: bounds) },
             onPinchChanged: { relScale, center, bounds in changePinch(relScale: relScale, center: center, bounds: bounds) },

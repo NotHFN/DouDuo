@@ -3677,6 +3677,7 @@ struct DYAuthorScreen: View {
         .padding(.horizontal, 16)
         .background(Color.ddBackground)
         .dyEdgeBack(enabled: edgeBackEnabled) { close() }
+        .dyRightSwipeBack(enabled: edgeBackEnabled && player == nil) { close() }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("douyin.author.panel")
         .navigationBarBackButtonHidden()

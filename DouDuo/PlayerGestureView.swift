@@ -29,8 +29,10 @@ struct PlayerGestureView: UIViewRepresentable {
     var onHorizontalDrag: ((CGFloat, CGFloat) -> Void)? = nil
     /// 松手：(位移, 预测落点, 宽度, 是否取消)
     var onHorizontalDragEnd: ((CGFloat, CGFloat, CGFloat, Bool) -> Void)? = nil
-    /// 仅在最右侧边缘窄带（非按钮区、未放大时）左滑触发，保留中间区域单指左右滑快进。
+    /// 仅在最右侧边缘窄带（非按钮区、未放大时）左滑触发，保留中间区域单指左右滑快进；
+    /// 当 `fullScreenSwipeLeftOpensAuthor` 为 true 时，画面主体任意位置左滑均可触发（快进交由底部进度条）。
     var onRightEdgeSwipeLeft: (() -> Void)? = nil
+    var fullScreenSwipeLeftOpensAuthor: Bool = false
 
     /// 当前画面已处于放大状态时跳过 18pt 捏合闸门，允许双指直接平稳平移
     var isZoomed: Bool = false
@@ -282,17 +284,25 @@ struct PlayerGestureView: UIViewRepresentable {
             if g.state == .began {
                 // 用落指初始 X（扣除进入 .began 前的位移），快速左甩也不会错失右缘判定
                 let startX = g.location(in: v).x - g.translation(in: v).x
+                let edgeHit = startX >= v.bounds.width - DYEdgeBackStrip.stripWidth
                 panRightEdge = parent.onRightEdgeSwipeLeft != nil
                     && !parent.isZoomed
-                    && startX >= v.bounds.width - DYEdgeBackStrip.stripWidth
+                    && (parent.fullScreenSwipeLeftOpensAuthor || edgeHit)
             }
             if panRightEdge {
                 if g.state == .ended {
                     let t = g.translation(in: v)
                     let vel = g.velocity(in: v)
                     let predicted = CGSize(width: t.x + vel.x * 0.2, height: t.y + vel.y * 0.2)
-                    if DYEdgeBackStrip.shouldGoBack(translation: CGSize(width: -t.x, height: t.y),
-                                                    predicted: CGSize(width: -predicted.width, height: predicted.height)) {
+                    let triggered: Bool
+                    if parent.fullScreenSwipeLeftOpensAuthor {
+                        let horizontal = abs(t.x) > abs(t.y) * 1.2
+                        triggered = horizontal && (t.x < -60 || (t.x < -20 && predicted.width < -130))
+                    } else {
+                        triggered = DYEdgeBackStrip.shouldGoBack(translation: CGSize(width: -t.x, height: t.y),
+                                                                 predicted: CGSize(width: -predicted.width, height: predicted.height))
+                    }
+                    if triggered {
                         UIImpactFeedbackGenerator(style: .light).impactOccurred()
                         parent.onRightEdgeSwipeLeft?()
                     }

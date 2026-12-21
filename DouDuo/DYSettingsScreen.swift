@@ -17,6 +17,7 @@ struct DYSettingsScreen: View {
     @AppStorage(DYConceptMetrics.railScaleKey) private var conceptRailScale = 1.0
     @AppStorage(DYConceptMetrics.railEdgeHugKey) private var conceptRailEdgeHug = false
     @AppStorage(DYConceptMetrics.capsuleLeftKey) private var capsuleLeft = false
+    @AppStorage(DYSwipeLeftProfile.key) private var swipeLeftProfile = DYSwipeLeftProfile.defaultOn
     @AppStorage(DYCameraCutout.key) private var islandRing = true
     @AppStorage(DYDuoStatusPrefs.outerShowKey) private var outerStatusShown = false
     @AppStorage(DDFrameRateCap.key) private var cap60 = false
@@ -225,6 +226,11 @@ struct DYSettingsScreen: View {
                 } header: { Text("弹幕") }
 
                 Section {
+                    DDSettingRow(icon: "hand.point.left.fill", tint: DDSettingTint.orange, title: "左滑进博主主页",
+                                 subtitle: swipeLeftProfile ? "画面任意位置左滑进主页，底部细条拖进度" : "全屏左右滑快进，仅右缘左滑进主页") {
+                        Toggle("左滑进博主主页", isOn: $swipeLeftProfile).labelsHidden().tint(Color(uiColor: .systemGreen))
+                            .accessibilityIdentifier("settings.swipeLeftProfile")
+                    }
                     DDSettingRow(icon: "hand.draw.fill", tint: DDSettingTint.orange, title: "双指手势",
                                  subtitle: twoFingerExpanded ? nil : "上下左右四个方向可分别设置") {
                         DDFoldChevron(expanded: $twoFingerExpanded, id: "settings.twoFinger.expand")

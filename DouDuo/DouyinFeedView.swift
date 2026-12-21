@@ -2913,7 +2913,7 @@ struct DYUpstreamFeedScreen: DYRecommendFeedHost {
             NavigationStack {
                 DYAuthorScreen(bridge: bridge, author: a, onWeb: { u in web = DYWebTarget(url: u) })
             }
-                .presentationDetents([.medium, .large])
+                .presentationDetents([.large])
                 .presentationBackground(Color.ddBackground)
         }
 
@@ -5043,6 +5043,7 @@ struct DYUpstreamVideoPage: View {
     @AppStorage(DDChromeMode.key) private var chromeModeRaw = DDChromeMode.classic.rawValue
     private var chromeMode: DDChromeMode { DDChromeMode(rawValue: chromeModeRaw) ?? .classic }
     @AppStorage(DYConceptMetrics.capsuleLeftKey) private var capsuleLeftSetting = false
+    @AppStorage(DYSwipeLeftProfile.key) private var swipeLeftProfile = DYSwipeLeftProfile.defaultOn
     /// 设置「胶囊靠左」：互动按钮列 / 导航胶囊换到左缘，文案跟着让位
     private var capsuleOnLeft: Bool { capsuleLeftSetting }
     @ObservedObject private var peek = DDPeekInfo.shared
@@ -5156,9 +5157,10 @@ struct DYUpstreamVideoPage: View {
                     // 胶囊靠左：让位改到左边（TikTok 概念版只有导航胶囊一根）
                     .padding(.leading, chromeMode.bottomActions && capsuleOnLeft
                                  ? DYConceptMetrics.trailingReserve - chromeSidePadding : 0)
-                    // 简洁/极简没有底部进度条（进度画在入口外圈），底部不用再给它留 36pt（issue #4）
-                    .padding(.bottom, chromeMode.bottomActions ? DYTikTokBar.bottom(insets.bottom)
-                                                               : max(insets.bottom, 18) + (item.images.isEmpty ? 8 : 24))
+                    // 简洁/极简默认没有底部进度条；开启「左滑进博主主页」时底部有 2pt 极细进度条，略抬文案留出清晰间距
+                    .padding(.bottom, chromeMode.bottomActions
+                             ? DYTikTokBar.bottom(insets.bottom) + (swipeLeftProfile && item.images.isEmpty ? 14 : 0)
+                             : max(insets.bottom, 18) + (item.images.isEmpty ? (swipeLeftProfile ? 18 : 8) : 24))
                 }
                 // 长按加速时淡出按钮和信息，画面干净；不禁用点击区，手指按在按钮上也能继续加速。
                 .opacity(boost.boosting ? 0 : 1)
