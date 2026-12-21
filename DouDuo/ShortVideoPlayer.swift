@@ -674,7 +674,7 @@ struct PlayerPage: View {
         applyPageModifiers(playerBody(offlinePosition: offlinePosition))
     }
 
-    private func playerBody(offlinePosition: Double?) -> some View {
+    private func playerBody(offlinePosition: Int?) -> some View {
         ZStack {
             // 视频画面区出画前与留边一律纯黑，不随亮色外观变白
             Color.black
@@ -688,63 +688,9 @@ struct PlayerPage: View {
                     .accessibilityIdentifier("douyin.video.letterbox.cover")
             }
             if usesClassicVideoLayout {
-                GeometryReader { geometry in
-                    let fitted = DYVideoFit.contentSize(container: geometry.size, videoAspect: videoAspect,
-                                                       fillWidth: fillsVideoPlane)
-                    let placement = showsVideoAboveComments
-                        ? DYVideoFit.commentPlacement(viewport: geometry.frame(in: .global), fitted: fitted, target: commentVideoFrame)
-                        : (scale: CGFloat(1), offset: CGSize.zero)
-                    ZStack {
-                        videoPlane
-                            .modifier(DDOptionalMask(on: DDOptionalMask<Rectangle>.needed(zoom: videoScale, moved: showsVideoAboveComments || restrictsPlaybackToPane)) {
-                                Rectangle()
-                                    .frame(width: fitted.width, height: fitted.height)
-                                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                            })
-                            .modifier(DDVideoZoom(scale: showsVideoAboveComments ? 1 : videoScale,
-                                                  offset: showsVideoAboveComments ? .zero : videoOffset))
-                            .modifier(DYClosedPortraitAlignment(viewport: geometry.size,
-                                                               videoAspect: videoAspect, fills: fillsVideoPlane,
-                                                               raisesFit: !showsVideoAboveComments))
-                        if !cleanScreen && isActive && !isPlaying && (player != nil || vlc != nil) && !seeking {
-                            Image(systemName: "play.fill").font(.system(size: 52 * ui)).foregroundStyle(.white.opacity(0.75))
-                        }
-                    }
-                    .frame(width: geometry.size.width, height: geometry.size.height)
-                    .scaleEffect(placement.scale)
-                    .offset(x: placement.offset.width, y: placement.offset.height)
-                    .animation(commentReduceMotion ? nil : .snappy, value: showsVideoAboveComments)
-                    .allowsHitTesting(false)
-                }
+                classicVideoLayout
             } else {
-                GeometryReader { outer in
-                    // 评论打开、外屏把横屏视频移到评论上方：与经典同一套位移（DYVideoFit.commentPlacement），
-                    // 不切换渲染分支，避免重建画面层闪黑。
-                    let lift = showsVideoAboveComments
-                        ? DYVideoFit.commentPlacement(viewport: outer.frame(in: .global),
-                                                      fitted: DYVideoFit.contentSize(container: outer.size, videoAspect: videoAspect, fillWidth: false),
-                                                      target: commentVideoFrame)
-                        : (scale: CGFloat(1), offset: CGSize.zero)
-                    videoPlane
-                    .modifier(DDOptionalMask(on: DDOptionalMask<Rectangle>.needed(zoom: videoScale, moved: showsVideoAboveComments || restrictsPlaybackToPane)) {
-                    GeometryReader { geometry in
-                        let fitted = DYVideoFit.contentSize(container: geometry.size, videoAspect: videoAspect, fillWidth: fillsVideoPlane)
-                        Rectangle()
-                            .frame(width: fitted.width, height: fitted.height)
-                            .position(x: geometry.size.width / 2, y: geometry.size.height / 2)
-                    }
-                    })
-                    .modifier(DDVideoZoom(scale: showsVideoAboveComments ? 1 : videoScale,
-                                          offset: showsVideoAboveComments ? .zero : videoOffset))
-                    .allowsHitTesting(false)
-                        // 仅系统铰链 closed 时左贴边；展开、半折、分屏均保持原来的居中。
-                        .modifier(DYClosedPortraitAlignment(viewport: outer.size,
-                                                           videoAspect: videoAspect, fills: fillsVideoPlane,
-                                                           raisesFit: !showsVideoAboveComments))
-                    .scaleEffect(lift.scale)
-                    .offset(x: lift.offset.width, y: lift.offset.height)
-                    .animation(commentReduceMotion ? nil : .snappy, value: showsVideoAboveComments)
-                }
+                defaultVideoLayout
             }
             // 弹幕只跟随弹幕开关（danmaku 数组在开关关闭时本来就是空），不跟清屏 / 沉浸走：
             // 沉浸只藏菜单和按钮，弹幕照常显示；弹幕层不吃点击（allowsHitTesting(false)），放开不会挡手势和按钮。
@@ -1334,6 +1280,72 @@ struct PlayerPage: View {
         .buttonStyle(.plain)
         .accessibilityLabel("还原缩放 \(label)")
         .accessibilityIdentifier("douyin.zoom.reset")
+    }
+
+    private var classicVideoLayout: some View {
+        GeometryReader { geometry in
+            let fitted = DYVideoFit.contentSize(container: geometry.size, videoAspect: videoAspect,
+                                               fillWidth: fillsVideoPlane)
+            let placement = showsVideoAboveComments
+                ? DYVideoFit.commentPlacement(viewport: geometry.frame(in: .global), fitted: fitted, target: commentVideoFrame)
+                : (scale: CGFloat(1), offset: CGSize.zero)
+            let maskOn = DDOptionalMask<Rectangle>.needed(zoom: videoScale, moved: showsVideoAboveComments || restrictsPlaybackToPane)
+            ZStack {
+                videoPlane
+                    .modifier(DDOptionalMask(on: maskOn) {
+                        Rectangle()
+                            .frame(width: fitted.width, height: fitted.height)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    })
+                    .modifier(DDVideoZoom(scale: showsVideoAboveComments ? 1 : videoScale,
+                                          offset: showsVideoAboveComments ? .zero : videoOffset))
+                    .modifier(DYClosedPortraitAlignment(viewport: geometry.size,
+                                                       videoAspect: videoAspect, fills: fillsVideoPlane,
+                                                       raisesFit: !showsVideoAboveComments))
+                if !cleanScreen && isActive && !isPlaying && (player != nil || vlc != nil) && !seeking {
+                    Image(systemName: "play.fill").font(.system(size: 52 * ui)).foregroundStyle(.white.opacity(0.75))
+                }
+            }
+            .frame(width: geometry.size.width, height: geometry.size.height)
+            .scaleEffect(placement.scale)
+            .offset(x: placement.offset.width, y: placement.offset.height)
+            .animation(commentReduceMotion ? nil : .snappy, value: showsVideoAboveComments)
+            .allowsHitTesting(false)
+        }
+    }
+
+    private var defaultVideoLayout: some View {
+        GeometryReader { outer in
+            // 评论打开、外屏把横屏视频移到评论上方：与经典同一套位移（DYVideoFit.commentPlacement），
+            // 不切换渲染分支，避免重建画面层闪黑。
+            let lift = showsVideoAboveComments
+                ? DYVideoFit.commentPlacement(viewport: outer.frame(in: .global),
+                                              fitted: DYVideoFit.contentSize(container: outer.size, videoAspect: videoAspect, fillWidth: false),
+                                              target: commentVideoFrame)
+                : (scale: CGFloat(1), offset: CGSize.zero)
+            let maskOn = DDOptionalMask<Rectangle>.needed(zoom: videoScale, moved: showsVideoAboveComments || restrictsPlaybackToPane)
+            videoPlane
+                .modifier(DDOptionalMask(on: maskOn) { defaultVideoMask })
+                .modifier(DDVideoZoom(scale: showsVideoAboveComments ? 1 : videoScale,
+                                      offset: showsVideoAboveComments ? .zero : videoOffset))
+                .allowsHitTesting(false)
+                // 仅系统铰链 closed 时左贴边；展开、半折、分屏均保持原来的居中。
+                .modifier(DYClosedPortraitAlignment(viewport: outer.size,
+                                                   videoAspect: videoAspect, fills: fillsVideoPlane,
+                                                   raisesFit: !showsVideoAboveComments))
+                .scaleEffect(lift.scale)
+                .offset(x: lift.offset.width, y: lift.offset.height)
+                .animation(commentReduceMotion ? nil : .snappy, value: showsVideoAboveComments)
+        }
+    }
+
+    private var defaultVideoMask: some View {
+        GeometryReader { geometry in
+            let fitted = DYVideoFit.contentSize(container: geometry.size, videoAspect: videoAspect, fillWidth: fillsVideoPlane)
+            Rectangle()
+                .frame(width: fitted.width, height: fitted.height)
+                .position(x: geometry.size.width / 2, y: geometry.size.height / 2)
+        }
     }
 
     private func applyPageModifiers<V: View>(_ view: V) -> some View {
