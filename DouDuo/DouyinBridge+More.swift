@@ -230,6 +230,9 @@ extension DouyinBridge {
         let d = try await call(Self.authorPostJS, args: ["sec": sec, "cursor": cursor], attempts: 1)
         let p = try JSONDecoder().decode(DYMoreList.self, from: d)
         if p.code == 8 { throw DYError.bad("抖音未登录") }
+        if p.status < 0 {
+            throw DYError.bad(p.status == -2 || p.status == -3 ? "加载作品超时，请重试" : "网络连接失败，请重试")
+        }
         guard p.status == 200 else { throw DYError.blocked(p.msg ?? "HTTP \(p.status)") }
         return (p.items, p.cursor, p.hasMore)
     }

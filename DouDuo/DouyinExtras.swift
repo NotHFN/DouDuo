@@ -115,8 +115,21 @@ private struct DYReplyPage: Decodable { let status: Int; let items: [DYComment];
 @MainActor final class DYOnceFlag { var done = false; init() {} }
 
 private struct DYPublishResp: Decodable { let status: Int; let code: Int?; let msg: String?; let comment: DYComment?; let danmakuID: String?; let diagnostic: String?; var verify: String? = nil }
-private struct DYUserResp: Decodable { let status: Int; let user: DYUser?; let msg: String?; var code: Int? = nil }
+private struct DYUserResp: Decodable {
+    let status: Int
+    let user: DYUser?
+    let msg: String?
+    var code: Int? = nil
+    var follow: Int? = nil
+    var blocked: Bool? = nil
+}
 private struct DYSugResp: Decodable { let status: Int; let items: [DYSug] }
+
+struct DYAuthorProfileSnapshot {
+    let user: DYUser
+    let followed: Bool
+    let blocked: Bool
+}
 
 // MARK: - 接口
 
@@ -167,11 +180,27 @@ extension DouyinBridge {
         throw DYError.blocked(r.code.map { "资料接口 code=\($0)" } ?? "资料接口返回为空")
     }
 
-    func userProfile(_ sec: String) async throws -> DYUser {
-        let d = try await call(Self.otherJS, args: ["sec": sec])
+    /// 单次 /profile/other/ 同时返回作者资料、关注状态与拉黑状态，避免打开主页时重复打两次受风控接口。
+    func userProfileSnapshot(_ sec: String, attempts: Int = 2) async throws -> DYAuthorProfileSnapshot {
+        let d = try await call(Self.otherJS, args: ["sec": sec], attempts: attempts)
         let r = try JSONDecoder().decode(DYUserResp.self, from: d)
-        guard let u = r.user else { throw DYError.bad(r.msg ?? "读取作者信息失败") }
-        return u
+        if let u = r.user {
+            return DYAuthorProfileSnapshot(user: u, followed: (r.follow ?? 0) > 0, blocked: r.blocked ?? false)
+        }
+        if r.status < 0 {
+            if r.status == -2 || r.status == -3 {
+                throw DYError.bad("读取作者信息超时，请重试")
+            }
+            throw DYError.bad("网络连接失败，请重试")
+        }
+        guard r.status == 200 else { throw DYError.blocked("HTTP \(r.status)") }
+        if let m = r.msg, !m.isEmpty { throw DYError.bad(m) }
+        if r.code == 8 { throw DYError.bad("抖音未登录") }
+        throw DYError.blocked(r.code.map { "作者资料接口受限（code=\($0)），请稍后重试" } ?? "作者资料暂时无法读取，请稍后重试")
+    }
+
+    func userProfile(_ sec: String) async throws -> DYUser {
+        try await userProfileSnapshot(sec).user
     }
 
     func myList(_ kind: DYListKind, cursor: String) async throws -> (items: [DYAweme], cursor: String, hasMore: Bool) {
@@ -805,7 +834,15 @@ extension DouyinBridge {
     static let otherJS = userMap + #"""
     const r = await req('GET', '/aweme/v1/web/user/profile/other/?' + q({ sec_user_id: sec, publish_video_strategy_type: '2', personal_center_strategy: '1' }));
     const d = parse(r.t) || {};
-    return JSON.stringify({ status: r.s, user: umap(d.user), msg: d.status_msg || null });
+    const u = d.user || null;
+    return JSON.stringify({
+      status: r.s,
+      code: typeof d.status_code === 'number' ? d.status_code : null,
+      user: umap(u),
+      follow: u ? (u.follow_status || 0) : null,
+      blocked: u ? !!u.is_block : null,
+      msg: d.status_msg || null
+    });
     """#
 
     static let postJS = listTail + #"""
@@ -1371,6 +1408,8 @@ struct DYGrid: View {
     var loadOnlyOnUserScroll = false
     var onRetry: (() -> Void)? = nil
     var onWeb: (() -> Void)? = nil
+    /// 非搜索页的轻量失败重试按钮（不附带搜索诊断文案）
+    var onSimpleRetry: (() -> Void)? = nil
     /// 可选头部视图：放进同一个 ScrollView 里，随作品网格一起向上滚出可视区
     var header: AnyView? = nil
     /// 可选吸顶视图：位于 header 下方，向上滚动时固定在 ScrollView 顶部（如「我的」页标签栏）
@@ -1448,6 +1487,16 @@ struct DYGrid: View {
                     if let error {
                         if onRetry != nil || onWeb != nil {
                             DYSearchErrorView(message: error, onRetry: onRetry, onWeb: onWeb)
+                        } else if let onSimpleRetry {
+                            VStack(spacing: 10) {
+                                Text(error).font(.footnote).foregroundStyle(.secondary)
+                                    .multilineTextAlignment(.center)
+                                Button("重试", action: onSimpleRetry)
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.small)
+                                    .accessibilityIdentifier("douyin.grid.retry")
+                            }
+                            .padding(24)
                         } else {
                             Text(error).font(.footnote).foregroundStyle(.secondary)
                                 .multilineTextAlignment(.center).padding(24)
@@ -3529,8 +3578,10 @@ struct DYAuthorScreen: View {
     @Environment(\.dismiss) private var dismiss
     @State private var recentID: String?
     @State private var user: DYUser?
+    @State private var profileLoading = false
     @State private var err: String?
     @State private var posts: [DYAweme] = []
+    @State private var postsLoaded = false
     @State private var cursor = "0"
     @State private var hasMore = true
     @State private var loading = false
@@ -3551,10 +3602,42 @@ struct DYAuthorScreen: View {
         VStack(alignment: .leading, spacing: 12) {
             if let u = user {
                 DYUserHeader(user: u)
-            } else if let err {
-                Text(err).foregroundStyle(Color.primary.opacity(0.7)).font(.footnote)
             } else {
-                ProgressView().tint(.primary).frame(maxWidth: .infinity, minHeight: 72)
+                // 资料接口仍在加载或被风控拦截时，先用已有头像与昵称兜底，避免整块头部空白
+                if !author.name.isEmpty || author.avatar != nil {
+                    HStack(spacing: 14) {
+                        CachedAsyncImage(url: author.avatar.flatMap(URL.init(string:))) { img in
+                            img.resizable().scaledToFill()
+                        } placeholder: { Color.primary.opacity(0.1) }
+                        .frame(width: 72, height: 72).clipShape(Circle())
+                        Text(author.name.isEmpty ? "用户主页" : author.name)
+                            .font(.title3.weight(.bold))
+                            .foregroundStyle(Color.primary)
+                            .lineLimit(2)
+                    }
+                }
+                if profileLoading {
+                    HStack(spacing: 8) {
+                        ProgressView().controlSize(.small).tint(.primary)
+                        Text("正在加载主页资料…").font(.footnote).foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 28, alignment: .leading)
+                } else if let err {
+                    HStack(spacing: 10) {
+                        Text(err)
+                            .foregroundStyle(Color.primary.opacity(0.75))
+                            .font(.footnote)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 4)
+                        Button("重试") { retryAuthor() }
+                            .font(.footnote.weight(.medium))
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .accessibilityIdentifier("douyin.author.retry")
+                    }
+                } else {
+                    ProgressView().tint(.primary).frame(maxWidth: .infinity, minHeight: 40)
+                }
             }
             if let s = author.secUid, let u = URL(string: "https://www.douyin.com/user/\(s)") {
                 Button {
@@ -3580,10 +3663,12 @@ struct DYAuthorScreen: View {
                 Text(followMsg).font(.caption2).foregroundStyle(.orange)
                     .padding(.top, 4).padding(.bottom, 6)
             }
-            DYGrid(items: posts, hasMore: hasMore, loading: loading, error: postErr, onLoadMore: { requestMore() }, onOpen: { i in
+            DYGrid(items: posts, hasMore: hasMore, loading: loading || (!postsLoaded && hasMore && postErr == nil),
+                   error: postErr, onLoadMore: { requestMore() }, onOpen: { i in
                 onWorkPresentationChange?(true)
                 player = DYAuthorPlay(playback: DYListPlayback(items: posts, start: i))
-            }, focusID: recentID, header: AnyView(authorHeader), gridIdentifier: "douyin.author.works", onHeaderHidden: { hidden in
+            }, focusID: recentID, onRefresh: { await refreshAuthor() }, onSimpleRetry: { retryPosts() },
+               header: AnyView(authorHeader), gridIdentifier: "douyin.author.works", onHeaderHidden: { hidden in
                 guard compactTitle != hidden else { return }
                 withAnimation(.easeInOut(duration: 0.18)) { compactTitle = hidden }
             })
@@ -3641,25 +3726,37 @@ struct DYAuthorScreen: View {
                 .environment(\.dyRightEdgeOpensAuthor, false)
         }
         .task {
-            guard let s = author.secUid else { err = "没有作者信息"; hasMore = false; return }
+            guard let s = author.secUid, !s.isEmpty else { err = "没有作者信息"; hasMore = false; postsLoaded = true; return }
+            // 资料与关注状态合并成单次 /profile/other/；作品列表走原生接口，与资料并发加载不再互相阻塞
             async let profile: Void = loadProfile(s)
-            async let state: Void = loadFollow(s)
-            _ = await (profile, state)
-            #if DEBUG
-            // Exercise the real author -> work navigation when a logged-out
-            // posts request returns an empty list. Only a matching public work
-            // is seeded; the release build never includes this test route.
-            if ProcessInfo.processInfo.environment["DOUDUO_AUTHOR_WORK_FIXTURE"] == "1",
-               let id = ProcessInfo.processInfo.environment["DOUDUO_VIDEO_ID"],
-               let item = try? await bridge.awemeDetail(id), item.author.secUid == s {
-                posts = [item]
-                hasMore = false
-                return
-            }
-            #endif
-            _ = await loadPosts()
-            await locateRecent(s)
+            async let me: Void = loadSelfSecIfNeeded()
+            async let works: Void = loadInitialPosts(s)
+            _ = await (profile, me, works)
         }
+    }
+
+    private func loadInitialPosts(_ sec: String) async {
+        #if DEBUG
+        // Exercise the real author -> work navigation when a logged-out
+        // posts request returns an empty list. Only a matching public work
+        // is seeded; the release build never includes this test route.
+        if ProcessInfo.processInfo.environment["DOUDUO_AUTHOR_WORK_FIXTURE"] == "1",
+           let id = ProcessInfo.processInfo.environment["DOUDUO_VIDEO_ID"],
+           let item = try? await bridge.awemeDetail(id), item.author.secUid == sec {
+            posts = [item]
+            hasMore = false
+            postsLoaded = true
+            return
+        }
+        #endif
+        _ = await loadPosts()
+        postsLoaded = true
+        await locateRecent(sec)
+    }
+
+    private func loadSelfSecIfNeeded() async {
+        guard selfSec == nil else { return }
+        selfSec = try? await bridge.selfSecUid()
     }
 
     /// 同抖音：刚刚看过的作品不在第一页时继续往下翻，直到翻到它（先核实它确实是这个作者的，别白翻）
@@ -3741,7 +3838,64 @@ struct DYAuthorScreen: View {
     }
 
     private func loadProfile(_ sec: String) async {
-        do { user = try await bridge.userProfile(sec) } catch { err = error.localizedDescription }
+        guard !profileLoading else { return }
+        profileLoading = true
+        err = nil
+        defer { profileLoading = false }
+        do {
+            let snap = try await bridge.userProfileSnapshot(sec)
+            user = snap.user
+            followed = snap.followed
+            blocked = snap.blocked
+            bridge.rememberFollow(author, followed: snap.followed)
+            if !snap.user.uid.isEmpty { followUID = snap.user.uid }
+        } catch {
+            err = error.localizedDescription
+        }
+    }
+
+    private func retryAuthor() {
+        guard let sec = author.secUid, !sec.isEmpty, !profileLoading else { return }
+        bridge.reloadIfStalled()
+        Task {
+            await loadProfile(sec)
+            if posts.isEmpty, !loading {
+                hasMore = true
+                cursor = "0"
+                postErr = nil
+                _ = await loadPosts()
+                postsLoaded = true
+            }
+        }
+    }
+
+    private func retryPosts() {
+        guard let sec = author.secUid, !sec.isEmpty, !loading else { return }
+        hasMore = true
+        postErr = nil
+        Task {
+            _ = await loadPosts()
+            postsLoaded = true
+            await locateRecent(sec)
+        }
+    }
+
+    private func refreshAuthor() async {
+        guard let sec = author.secUid, !sec.isEmpty else { return }
+        bridge.reloadIfStalled()
+        async let profile: Void = loadProfile(sec)
+        if !loading {
+            async let works: Void = refreshPosts(sec)
+            _ = await (profile, works)
+        } else {
+            await profile
+        }
+    }
+
+    private func refreshPosts(_ sec: String) async {
+        _ = await loadPosts(reset: true)
+        postsLoaded = true
+        await locateRecent(sec)
     }
 
     private func loadFollow(_ sec: String) async {
@@ -3760,26 +3914,34 @@ struct DYAuthorScreen: View {
         Task { _ = await loadPosts(alreadyLocked: true) }
     }
 
-    private func loadPosts(alreadyLocked: Bool = false) async -> [DYAweme] {
-        guard hasMore, let sec = author.secUid else { return [] }
+    private func loadPosts(alreadyLocked: Bool = false, reset: Bool = false) async -> [DYAweme] {
+        guard (reset || hasMore), let sec = author.secUid else { return [] }
         if !alreadyLocked {
             guard !loading else { return [] }
             loading = true
         }
         defer { loading = false }
+        let reqCursor = reset ? "0" : cursor
         do {
-            let r = try await bridge.userPosts(sec, cursor: cursor)
-            let seen = Set(posts.map(\.id))
-            let fresh = r.items.filter { !seen.contains($0.id) }
-            posts.append(contentsOf: fresh)
-            hasMore = r.hasMore && !r.items.isEmpty && r.cursor != cursor
+            let r = try await bridge.userPosts(sec, cursor: reqCursor)
+            let fresh: [DYAweme]
+            if reset {
+                var seen = Set<String>()
+                fresh = r.items.filter { seen.insert($0.id).inserted }
+                posts = fresh
+            } else {
+                let seen = Set(posts.map(\.id))
+                fresh = r.items.filter { !seen.contains($0.id) }
+                posts.append(contentsOf: fresh)
+            }
+            hasMore = r.hasMore && !r.items.isEmpty && r.cursor != reqCursor
             cursor = r.cursor
             postErr = nil
             DYLiveModel.log("DDPOST sec=\(sec.prefix(8)) n=\(fresh.count) more=\(hasMore)")
             return fresh
         } catch {
             postErr = error.localizedDescription
-            hasMore = false
+            if !reset || posts.isEmpty { hasMore = false }
             DYLiveModel.log("DDPOST error \(error.localizedDescription)")
             return []
         }
