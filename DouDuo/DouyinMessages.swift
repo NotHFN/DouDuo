@@ -708,6 +708,13 @@ struct DYMessagesScreen: View {
     @AppStorage(DDChromeMode.key) private var chromeModeRaw = DDChromeMode.classic.rawValue
     @AppStorage(DYConceptMetrics.railScaleKey) private var conceptRailScale = 1.0
     @AppStorage(DYConceptMetrics.railEdgeHugKey) private var conceptRailEdgeHug = false
+    @AppStorage(DYConceptMetrics.capsuleLeftKey) private var capsuleLeftSetting = false
+    /// 设置「胶囊靠左」：信息 / 我的页的胶囊和内容留白跟着换边（TikTok 概念版不参与）
+    private var conceptCapsuleLeft: Bool { capsuleLeftSetting && chromeModeRaw == DDChromeMode.conceptRail.rawValue }
+    /// 设置「胶囊靠左」：简洁 / 极简的侧栏换到左边（概念模式另走 conceptCapsuleLeft）
+    private var simpleCapsuleLeft: Bool {
+        capsuleLeftSetting && (chromeModeRaw == DDChromeMode.rail.rawValue || chromeModeRaw == DDChromeMode.minimal.rawValue)
+    }
     let bridge: DouyinBridge
     var onClose: (() -> Void)? = nil
     /// 右侧栏底部「我的」：给了 mineContent 就在信息页里原地切换（不跳页）；只给 onMine 则交外层处理
@@ -1138,7 +1145,7 @@ struct DYMessagesScreen: View {
                 GeometryReader { safe in
                     // 全屏时一律放右边。分屏且系统竖栏在左（抖多在左半屏）时跟视频页一样进左边那一列
                     // 否则左边那一列空着成黑边、侧栏挤在中间
-                    let edge: HorizontalEdge = systemEdge == .leading && DYWindowSplit.isSplit ? .leading : .trailing
+                    let edge: HorizontalEdge = systemEdge == .leading && (DYWindowSplit.isSplit || simpleCapsuleLeft) ? .leading : .trailing
                     // 系统竖栏和侧栏同一边时，栏居中到那一列；不同边时离边 12
                     let column = systemEdge == edge ? (edge == .leading ? safe.safeAreaInsets.leading : safe.safeAreaInsets.trailing) : 0
                     // 跟视频页同一公式：有系统竖栏时栏居中在那一列（+光学微调）；没有时离边 12
@@ -1147,12 +1154,15 @@ struct DYMessagesScreen: View {
                     let reserve = max(0, Self.railWidth + outer * 2 - column)
                     // 概念：胶囊贴边（离边 6），内容区从屏幕物理右边算，只让出胶囊 + 边距，
                     // 系统竖栏那一列也拿来用；摄像头挖孔 / 横屏刘海另算，取大的
-                    let concept = conceptNav != nil && chromeModeRaw == DDChromeMode.conceptRail.rawValue && edge == .trailing
-                    let conceptReserve = Self.conceptTrailingReserve(safe, column: column)
+                    let concept = conceptNav != nil && DDChromeMode.isConceptRail(chromeModeRaw) && edge == .trailing
+                    let conceptReserve = conceptCapsuleLeft ? DYConceptMetrics.trailingReserve
+                                                            : Self.conceptTrailingReserve(safe, column: column)
                     ZStack(alignment: edge == .leading ? .leading : .trailing) {
                         messagePanes
-                            .padding(edge == .leading ? .leading : .trailing, concept ? conceptReserve : reserve)
-                            .ignoresSafeArea(.container, edges: concept ? .trailing : [])
+                            .padding(concept ? (conceptCapsuleLeft ? .leading : .trailing)
+                                             : (edge == .leading ? .leading : .trailing),
+                                     concept ? conceptReserve : reserve)
+                            .ignoresSafeArea(.container, edges: concept ? (conceptCapsuleLeft ? .leading : .trailing) : [])
                             .opacity(showingMine ? 0 : 1)
                             .allowsHitTesting(!showingMine)
                         if showingMine || mineMounted, let mineContent {
@@ -1282,8 +1292,44 @@ struct DYMessagesScreen: View {
     }
     @MainActor private static var lastConceptReserve: CGFloat = -1
 
+    /// 右缘按钮列所在那一条里，系统遮挡区（状态栏时间 / 信号圈 / 摄像头）的下沿；没有就 0。
+    /// 遮挡区只报一部分时，Duo 右侧有系统状态列就至少按屏高 1/4 算（时间 + 信号圈约占到那里）
+    @available(iOS 27.1, *)
+    private static func trailingStatusBottom(_ geo: GeometryProxy) -> CGFloat {
+        let w = geo.size.width, h = geo.size.height
+        let strip = CGRect(x: w - 80, y: 0, width: 80, height: h)
+        var bottom: CGFloat = 0
+        for region in geo.reservedRegions(kind: .occlusion) where region.isActive {
+            let f = region.frame
+            guard f.width > 1, f.height > 1, f.minY < h / 2, f.intersects(strip) else { continue }
+            bottom = max(bottom, f.maxY)
+        }
+        if DYDuoMetrics.isDuoHardware, DYDuoMetrics.windowRightInset > 20 { bottom = max(bottom, h * 0.25) }
+        return min(bottom, h * 0.45)
+    }
+
+    /// 取放得下的最大尺寸：整列（返回键 + 分类胶囊）顶边要落在状态列下沿 + 8 以下
+    private static func conceptRailLayout(height h: CGFloat, rows: Int, hasBack: Bool,
+                                          statusBottom: CGFloat, backGap: CGFloat) -> DYConceptRailLayout {
+        let base = DYConceptRailLayout.forScreen(height: h, avatar: false)
+        guard hasBack, statusBottom > 0 else { return base }
+        let backExtra = DYConceptMetrics.width + backGap
+        let limit = max(12, statusBottom + 8)
+        func fits(_ l: DYConceptRailLayout) -> Bool {
+            let capsule = DYConceptRailLayout.verticalPadding * 2 + l.rowHeight * CGFloat(rows) + l.spacing * CGFloat(max(0, rows - 1))
+            let bottom = DYConceptMetrics.centeredRailBottom(screenHeight: h, railHeight: capsule)
+            return h - bottom - capsule - backExtra >= limit
+        }
+        if fits(base) { return base }
+        for i in 1...20 {
+            let l = DYConceptRailLayout.at(CGFloat(i) / 20, avatar: false)
+            if fits(l) { return l }
+        }
+        return DYConceptRailLayout.at(1, avatar: false)
+    }
+
     @ViewBuilder private var messageRail: some View {
-        if conceptNav != nil && chromeModeRaw == DDChromeMode.conceptRail.rawValue {
+        if conceptNav != nil && DDChromeMode.isConceptRail(chromeModeRaw) {
             conceptMessageRail
         } else {
             classicMessageRail
@@ -1295,11 +1341,17 @@ struct DYMessagesScreen: View {
     private var conceptMessageRail: some View {
         GeometryReader { screen in
             let h = screen.size.height
-            let l = DYConceptRailLayout.forScreen(height: h, avatar: false)
             let scale = DYConceptMetrics.clampedScale(conceptRailScale)
             let rows = showingMine ? 0 : (navigation.isChat ? 5 : 4)
+            let hasBack = !showingMine && navigation.hasDetail
+            // 返回键在分类胶囊上面：整列不能伸进右侧系统状态列（时间 / 信号圈），否则返回键被盖住点不到
+            let statusBottom: CGFloat = if #available(iOS 27.1, *) {
+                conceptCapsuleLeft ? 0 : Self.trailingStatusBottom(screen)
+            } else { 0 }
+            let l = Self.conceptRailLayout(height: h, rows: rows, hasBack: hasBack, statusBottom: statusBottom,
+                                           backGap: theme.media.actionGroupSpacing)
             let railHeight = DYConceptRailLayout.verticalPadding * 2 + l.rowHeight * CGFloat(rows) + l.spacing * CGFloat(max(0, rows - 1))
-            ZStack(alignment: .bottomTrailing) {
+            ZStack(alignment: conceptCapsuleLeft ? .bottomLeading : .bottomTrailing) {
                 VStack(spacing: theme.media.actionGroupSpacing) {
                     if !showingMine && navigation.hasDetail {
                         Button { backFromMessage() } label: {
@@ -1341,10 +1393,12 @@ struct DYMessagesScreen: View {
                     .frame(width: DYRailCapsule.columnWidth)
                     }
                 }
-                .scaleEffect(scale, anchor: .trailing)
-                .padding(.trailing, DYConceptMetrics.railTrailingPadding(hug: conceptRailEdgeHug, scale: scale))
+                .scaleEffect(scale, anchor: conceptCapsuleLeft ? .leading : .trailing)
+                .padding(conceptCapsuleLeft ? .leading : .trailing,
+                         DYConceptMetrics.railTrailingPadding(hug: conceptRailEdgeHug, scale: scale))
                 .padding(.bottom, DYConceptMetrics.centeredRailBottom(screenHeight: h, railHeight: railHeight))
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+                .frame(maxWidth: .infinity, maxHeight: .infinity,
+                       alignment: conceptCapsuleLeft ? .bottomLeading : .bottomTrailing)
                 .themeShadow(.mediaLabel)
                 if keyboardFrame == nil, let conceptNav {
                     conceptNav(showingMine, liveEntryBadge) { mine in
@@ -1458,7 +1512,7 @@ struct DYMessagesScreen: View {
         // 跟视频页右侧栏同一套避让：状态栏（时间/信号环）显示时是系统遮挡区，
         // 聊天页多一颗「更多」栏变高，返回键会顶进去被盖住。只量栏本身（不含 Spacer），
         // 被挡住就整列往下让，最多让进底部 92pt 留白；状态栏隐藏时不动。
-        .modifier(DYRailReservedNudge(railEdge: DYWindowSplit.isSplit ? .leading : .trailing, verticalSpace: 0...92, disabled: keyboardFrame != nil))
+        .modifier(DYRailReservedNudge(railEdge: (DYWindowSplit.isSplit || simpleCapsuleLeft) ? .leading : .trailing, verticalSpace: 0...92, disabled: keyboardFrame != nil))
         // 底部位置跟视频页一致：离底 92pt。
         // 键盘弹出时底部安全区（home 条那一段）消失，贴底排的栏会被顶上去一截 —— 补回来，栏就不动。
         .padding(.bottom, keyboardFrame == nil ? 92 : 92 - keyboardBottomInset)
@@ -4139,6 +4193,7 @@ struct DYForwardScreen: View {
         .onAppear {
             panelVisible = true
             model.presented = true
+            model.cancelIdleRelease()
             model.resetRevive()
             model.pickStatus = ""
             let work = item.webURL.lastPathComponent
@@ -4155,6 +4210,7 @@ struct DYForwardScreen: View {
             panelVisible = false
             model.presented = false
             if onlineActionsAllowed { model.cancelPreparation() }
+            model.scheduleIdleRelease()
             if !usesClassicLayout && bubbleAnchor == nil && !fromOfflineLibrary { DDPlayback.shared.releaseCover() }
         }
     }
@@ -4411,8 +4467,7 @@ struct DYForwardOfficialScreen: View {
     private var opening: Task<Void, Never>?
     /// 转发面板正开着：后台预热不许换页（会把正在用的朋友列表换掉）
     var presented = false
-    private var preloadTask: Task<Void, Never>?
-    /// 预热时网页挂在这里（主窗口里一个看不见的 1×1 小格子）：不在窗口里的 WKWebView 脚本会被限速
+    /// 发送时网页挂在这里（主窗口里一个看不见的 1×1 小格子）：不在窗口里的 WKWebView 脚本会被限速
     private static let preloadHolder: UIView = {
         let v = UIView(frame: CGRect(x: -4, y: -4, width: 1, height: 1))
         v.isUserInteractionEnabled = false
@@ -4420,54 +4475,31 @@ struct DYForwardOfficialScreen: View {
         v.alpha = 0.01
         return v
     }()
-
-    /// 后台预热：当前视频停稳 3 秒后，把这条视频的官网分享页和朋友名单提前准备好——点转发时朋友直接就在。
-    /// 只预热共享的 cachedNative；转发面板开着、正在发送、没登录、App 不在前台时都不动。
-    func preload(_ url: URL) {
-        preloadTask?.cancel()
-        guard nativeOnly, !layoutFixture, !Self.pickerFixture else { return }
-        preloadID = url.lastPathComponent
-        DYLiveModel.log("DDFORWARD preload queue work=\(url.lastPathComponent.suffix(6))")
-        preloadTask = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(3))
+    /// 刷视频时不再预加载分享网页：网页只在点发送时才建、才加载，发完闲置一会就整个释放
+    private var idleRelease: Task<Void, Never>?
+    static let idleReleaseSeconds: Double = 45
+    func scheduleIdleRelease() {
+        idleRelease?.cancel()
+        guard nativeOnly, !layoutFixture, !Self.pickerFixture, retainedWeb != nil || web != nil else { return }
+        idleRelease = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(Self.idleReleaseSeconds))
             guard let self, !Task.isCancelled else { return }
-            guard !self.presented, !self.sending, UIApplication.shared.applicationState == .active else {
-                DYLiveModel.log("DDFORWARD preload skip presented=\(self.presented) sending=\(self.sending) state=\(UIApplication.shared.applicationState.rawValue)")
-                return
-            }
-            let cache = DYMessageCache.shared
-            await cache.prepare()
-            guard !Task.isCancelled, !self.presented, !self.sending, cache.hasSession, !cache.accountScope.isEmpty else {
-                DYLiveModel.log("DDFORWARD preload skip session=\(cache.hasSession) scope=\(!cache.accountScope.isEmpty)")
-                return
-            }
-            let t0 = Date()
-            if self.accountScope != cache.accountScope {
-                // 第一次（或换了账号）：恢复朋友缓存 + 原生会话列表
-                self.restorePeople(scope: cache.accountScope)
-            }
-            let id = url.lastPathComponent
-            let web = self.retainedWeb ?? DYForwardWebContainer.makeWeb(model: self)
-            if self.retainedWeb == nil { self.retainedWeb = web }
-            self.web = web
-            web.navigationDelegate = self; web.uiDelegate = self
-            if web.window == nil { Self.park(web) }
-            guard web.url?.lastPathComponent != id, self.expectedID != id || web.url == nil else {
-                DYLiveModel.log("DDFORWARD preload hit work=\(id.suffix(6)) contacts=\(self.contacts.count) ready=\(self.readyForSend)")
-                return
-            }
-            self.expectedID = id
-            web.load(URLRequest(url: url))
-            DYLiveModel.log("DDFORWARD preload work=\(id.suffix(6)) contacts=\(self.contacts.count) ms=\(Int(Date().timeIntervalSince(t0) * 1000))")
+            self.releaseIdleWeb()
         }
     }
-    /// 划走了：这条还没开始预热就别预热了
-    /// 只取消这条视频自己排的预热：划走时旧页「失焦」可能晚于新页「聚焦」到达，不能把新页刚排的取消掉
-    func cancelPreload(_ url: URL) {
-        guard preloadID == url.lastPathComponent else { return }
-        preloadTask?.cancel(); preloadTask = nil; preloadID = ""
+    func cancelIdleRelease() { idleRelease?.cancel(); idleRelease = nil }
+    private func releaseIdleWeb() {
+        guard !presented, !sending, backgroundSend == nil, let w = retainedWeb ?? web else { return }
+        opening?.cancel(); opening = nil; reviving?.cancel(); reviving = nil
+        w.stopLoading()
+        w.navigationDelegate = nil; w.uiDelegate = nil
+        w.removeFromSuperview()
+        retainedWeb = nil; web = nil
+        readyForSend = false; bridgeFailed = false; pickerReady = false
+        expectedID = ""; navigationGeneration = UUID()
+        DYLiveModel.log("DDFORWARD web-release idle")
     }
-    private var preloadID = ""
+
     /// 把网页挂回主窗口里看不见的小格子（预热和面板关闭后共用）
     static func park(_ web: WKWebView) {
         guard web.superview == nil || web.window == nil, let window = keyWindow() else { return }
@@ -4608,6 +4640,7 @@ struct DYForwardOfficialScreen: View {
                 DYActionHUD.show(why, icon: "exclamationmark.circle.fill", duration: 3.5)
             }
             DYLiveModel.log("DDFORWARD bg-send done ok=\(receipt != nil) ms=\(ms) msg=\(self.message)")
+            if !self.presented { self.scheduleIdleRelease() }
         }
         return true
     }
@@ -4637,6 +4670,7 @@ struct DYForwardOfficialScreen: View {
         sendIssue = nil
         preparationCancelled = false; dispatched = false
         sending = true; message = "正在准备转发…"
+        idleRelease?.cancel(); idleRelease = nil
         defer { if accountScope == account { sending = false; dispatched = false; if !confirmed { sendIssue = message } } }
         await DYMessageCache.shared.prepare()
         guard DYMessageCache.shared.accountScope == account else { message = "登录账号已变化，尚未发送，请重新打开分享"; return nil }

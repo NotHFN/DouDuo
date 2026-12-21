@@ -489,7 +489,7 @@ struct PlayerPage: View {
     /// 简洁 / 极简 / 概念简洁：隐藏底部进度条，进度改画在模块入口（概念简洁是导航胶囊）外圈
     @AppStorage("douyin_chrome_mode_v1") private var chromeModeRaw = "classic"
     private var progressOnRail: Bool {
-        offlineContext?.inLibrary != true && (chromeModeRaw == "minimal" || chromeModeRaw == "rail" || chromeModeRaw == "conceptRail")
+        offlineContext?.inLibrary != true && (chromeModeRaw == "minimal" || chromeModeRaw == "rail" || chromeModeRaw == "conceptRail" || chromeModeRaw == "conceptTikTok")
     }
     /// 上一次刷新「正在播放」信息的位置（约每秒一次）
     @State private var lastNowPlaying = -10.0
@@ -669,16 +669,13 @@ struct PlayerPage: View {
     }
 
     var body: some View {
+        let offlinePosition = isActive && firstFrame && playingLocalFile ? offlineContext?.position : nil
         let _ = (pageLife.onEnded = onEnded)
-        playerBody
-            .modifier(DDClipIf(on: isZoomed))
-            .onChange(of: showsVideoAboveComments) { _, lifted in if lifted { resetZoom() } }
-            .onReceive(NotificationCenter.default.publisher(for: .dySeekVideo)) { handleSeekNotification($0) }
+        applyPageModifiers(playerBody(offlinePosition: offlinePosition))
     }
 
-    private var playerBody: some View {
-        let offlinePosition = isActive && firstFrame && playingLocalFile ? offlineContext?.position : nil
-        return ZStack {
+    private func playerBody(offlinePosition: Double?) -> some View {
+        ZStack {
             // 视频画面区出画前与留边一律纯黑，不随亮色外观变白
             Color.black
             // 黑边填充：封面模糊铺底，只处理一次封面、不取帧（VLC 兜底时也能用）
@@ -892,7 +889,11 @@ struct PlayerPage: View {
             DDPlayback.shared.unregister(playbackID)
             telemetry.end()
             pageLife.alive = false
+            pageLife.onEnded = nil
             teardown()
+            // 拆页兜底：teardown 走「还给预热池」分支时不 reset，这里把捕获整页的回调也断掉
+            seamAudio.onBackgroundEnded = nil
+            ffWatch.detach()
         }
         // 切后台 / 来电 / 下拉控制中心立刻停声（否则退出 App 声音还在响）
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
@@ -1102,7 +1103,7 @@ struct PlayerPage: View {
         ZStack {
             if let vlc {
                 // 画面铺到屏幕边缘（状态栏/底部安全区也盖住）：跟抖音原生一样，不留上下黑边
-                VLCPlayerSurface(controller: vlc, fillWidth: fillsVideoPlane).ignoresSafeArea(edges: playbackSafeAreaEdges)
+                VLCPlayerSurface(controller: vlc, fillWidth: fillsVideoPlane, letterbox: .clear).ignoresSafeArea(edges: playbackSafeAreaEdges)
             } else if let player {
                 // 画面层真正有帧可显示（isReadyForDisplay）就撤掉封面：预加载 / 本地缓存的视频滑过来就是真画面，
                 // 不再「先闪一下封面再播」
@@ -1335,6 +1336,13 @@ struct PlayerPage: View {
         .accessibilityIdentifier("douyin.zoom.reset")
     }
 
+    private func applyPageModifiers<V: View>(_ view: V) -> some View {
+        view
+            .modifier(DDClipIf(on: isZoomed))
+            .onChange(of: showsVideoAboveComments) { _, lifted in if lifted { resetZoom() } }
+            .onReceive(NotificationCenter.default.publisher(for: .dySeekVideo)) { handleSeekNotification($0) }
+    }
+
     private func resetZoom() {
         pinchActive = false
         videoScale = DYVideoFit.releasedScale
@@ -1343,7 +1351,8 @@ struct PlayerPage: View {
     }
 
     private func zoomVerticalBias(container: CGSize, fitted: CGSize) -> CGFloat {
-        guard !DYDuoMetrics.isDuoHardware, !showsVideoAboveComments else { return 0 }
+        guard !DYDuoMetrics.isDuoHardware, !showsVideoAboveComments,
+              chromeModeRaw != "conceptRail", chromeModeRaw != "conceptTikTok" else { return 0 }
         return DYVideoFit.fitVerticalBias(viewport: container, fitted: fitted, isDuo: false)
     }
 
@@ -2061,7 +2070,8 @@ struct PlayerPage: View {
                 return hub.activeOwner == seam.ownerID && hub.playerNode.isPlaying && hub.engine.mainMixerNode.outputVolume > 0
             }
             guard seam.mode == .fallbackAVPlayer, !p.isMuted, p.volume > 0, p.timeControlStatus == .playing else { return false }
-            return p.currentItem?.tracks.contains { $0.assetTrack?.mediaType == .audio && $0.isEnabled } ?? false
+            // 每 20ms 轮询一次：不能读 isEnabled（同步问系统，会卡主线程），看自己记的账
+            return DDAudioStream.audioTracksEnabled(on: p.currentItem)
         }
     }
 
@@ -2836,7 +2846,8 @@ final class PlayerUIView: UIView {
         super.init(frame: .zero)
         playerLayer.player = player
         playerLayer.videoGravity = .resizeAspect
-        backgroundColor = .black   // 视频留边纯黑
+        // 留边透明：底下的页面已铺纯黑或封面模糊底；画面层不套遮罩时，自带黑底会盖住黑边填充
+        backgroundColor = .clear
         let nc = NotificationCenter.default
         bgObs = [
             nc.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in

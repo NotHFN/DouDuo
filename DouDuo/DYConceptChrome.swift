@@ -39,10 +39,10 @@ enum DYConceptMetrics {
     static let navTint: Double = 0.45
     /// 设置「按钮胶囊」：关掉时右侧按钮列只留图标，不画玻璃胶囊底（导航胶囊不受影响）
     static let railGlassKey = "douyin_concept_rail_glass_v1"
-    /// 设置「右侧栏缩放」：仅概念模式，默认 1.0（范围 0.70...1.0）
+    /// 设置「胶囊缩放」：概念系（概念 / TikTok 概念版），默认 1.0（范围 0.70...1.0）
     static let railScaleKey = "douyin_concept_rail_scale_v1"
     static let railScaleRange: ClosedRange<Double> = 0.70...1.0
-    /// 设置「右侧栏贴边」：仅概念模式，开启后收紧右缘间距且不向状态栏列内移
+    /// 设置「胶囊贴边」：概念系开启后收紧边缘留白且不向状态栏列内移
     static let railEdgeHugKey = "douyin_concept_rail_edge_hug_v1"
     static let hugEdge: CGFloat = 2
     static func clampedScale(_ raw: Double) -> CGFloat {
@@ -50,11 +50,11 @@ enum DYConceptMetrics {
         return CGFloat(min(railScaleRange.upperBound, max(railScaleRange.lowerBound, raw)))
     }
     static func effectiveEdge(hug: Bool) -> CGFloat { hug ? hugEdge : edge }
-    /// 列宽 54、胶囊宽 44 居中：扣掉缩放后右侧多出的一半，让按钮列与底部导航胶囊右缘对齐
+    /// 列宽 54、胶囊宽 44 居中：扣掉缩放后外侧多出的一半，让按钮列与底部导航胶囊外缘对齐
     static func railTrailingPadding(hug: Bool, scale: CGFloat) -> CGFloat {
         effectiveEdge(hug: hug) - (DYRailCapsule.columnWidth - width) / 2 * scale
     }
-    /// 相对默认（100%、不贴边）省出来的右侧侵入宽度
+    /// 相对默认（100%、不贴边）省出来的边缘侵入宽度
     static func savedWidth(hug: Bool, scale: CGFloat) -> CGFloat {
         width * (1 - scale) + (edge - effectiveEdge(hug: hug))
     }
@@ -66,6 +66,8 @@ enum DYConceptMetrics {
     static func rateTitle(_ r: Double) -> String {
         r == 1 ? "正常速度" : String(format: "%g 倍速", r)
     }
+    /// 设置「胶囊靠左」：概念模式的两根胶囊从右缘换到左缘（默认靠右）
+    static let capsuleLeftKey = "douyin_concept_capsule_left_v1"
     /// 简介文字、进度条给右侧这一列让出的宽度
     static var trailingReserve: CGFloat { width + edge + 8 }
 }
@@ -87,7 +89,7 @@ struct DYConceptMoreItem: Identifiable {
     var closes = true
     let action: () -> Void
     /// 自己会弹提示的格子（倍速报档位、屏幕方向报锁定状态），不再补一句「已开启 / 已关闭」
-    static let selfAnnouncing: Set<String> = ["douyin.concept.speed", DYOrientationLock.moreIdentifier]
+    static let selfAnnouncing: Set<String> = ["douyin.concept.speed", "douyin.quick.speed", DYOrientationLock.moreIdentifier]
 }
 
 /// 导航胶囊可自定义的三格（推荐固定在最上、更多固定在最下，中间三格自己挑；默认 搜索 / 信息 / 我的，直播在「更多」里）。
@@ -105,6 +107,7 @@ enum DYConceptNavSlots {
         Option(id: "douyin.concept.follow", title: "关注", icon: "person.2"),
         Option(id: "douyin.concept.search", title: "搜索", icon: "magnifyingglass"),
         Option(id: "douyin.concept.immersive", title: "沉浸", icon: "arrow.up.left.and.arrow.down.right"),
+        Option(id: "douyin.concept.capsuleLeft", title: "胶囊靠左", icon: "arrow.left.arrow.right"),
         Option(id: DYVideoFit.moreIdentifier, title: "铺满", icon: "rectangle.expand.vertical"),
         Option(id: "douyin.quick.muted", title: "静音", icon: "speaker.wave.2"),
         Option(id: "douyin.quick.bgplay", title: "听书", icon: "headphones"),
@@ -192,10 +195,22 @@ struct DYConceptNavCapsule: View {
     var onHome: (() -> Void)? = nil
     /// 概念：沉浸、设置直接放在胶囊上（没有拍同款，空出来的位置给它们）
     var onSettings: (() -> Void)? = nil
+    /// 胶囊靠屏幕左缘显示（设置里切换；默认靠右）
+    var onLeft = false
     @Environment(\.appTheme) private var theme
     @Environment(\.colorScheme) private var scheme
     /// 「更多」展开：导航胶囊就地变形成玻璃面板
     @State private var moreOpen = false
+    @AppStorage(DYNavTint.key) private var navTintRaw = DYNavTint.black.rawValue
+    @AppStorage(DYNavTint.customKey) private var navTintCustom = DYNavTint.defaultCustom
+    /// 胶囊底色浅（白 / 黄 / 浅色自定义）时图标换深色
+    private var navGlyphShadow: Bool {
+        let t = DYNavTint(rawValue: navTintRaw) ?? .black
+        return t == .rainbow
+    }
+    private var navGlyph: Color {
+        (DYNavTint(rawValue: navTintRaw) ?? .black).prefersDarkGlyph(custom: navTintCustom) ? Color.black : Color.white
+    }
     /// 手指按住时：(按下的格, 当前指下的格)；松手/被系统取消自动归零
     @GestureState private var touch: Touch?
 
@@ -288,7 +303,7 @@ struct DYConceptNavCapsule: View {
     private var unreadText: String { unread > 99 ? "99+" : String(unread) }
 
     var body: some View {
-        ZStack(alignment: .bottomTrailing) {
+        ZStack(alignment: onLeft ? .bottomLeading : .bottomTrailing) {
             if moreOpen {
                 // 点面板外任意处收起；轻压暗让面板浮起来
                 Color.black.opacity(0.18)
@@ -302,26 +317,24 @@ struct DYConceptNavCapsule: View {
                 if immersive {
                     DYImmersiveExitButton(tint: theme.media.onMedia.color(for: scheme), action: onImmersive)
                 } else {
-                    // 面板在胶囊左边，像漫画对话框一样从「更多」那格引出来；胶囊本身不被挡
+                    // 面板在胶囊外侧（靠右时在左边，靠左时在右边），像漫画对话框一样从「更多」那格引出来；胶囊本身不被挡
                     let scale = railScale
+                    let scaledCapsule = capsule
+                        .frame(width: DYConceptMetrics.width * scale,
+                               height: DYConceptMetrics.navHeight(items: entries.count) * scale,
+                               alignment: onLeft ? .bottomLeading : .bottomTrailing)
                     HStack(alignment: .bottom, spacing: 4) {
-                        if moreOpen {
-                            morePanel
-                                .padding(.bottom, (DYConceptMetrics.navPadding + DYConceptMetrics.navItemHeight / 2) * scale
-                                         - DYConceptMetrics.bubbleTailBottom)
-                                // 弹出：从「更多」那格「咚」地蹦出来（过冲回弹）；收回：快速缩回那格
-                                .transition(.asymmetric(
-                                    insertion: .scale(scale: 0.1, anchor: .bottomTrailing).combined(with: .opacity),
-                                    removal: .scale(scale: 0.3, anchor: .bottomTrailing).combined(with: .opacity)))
+                        if onLeft {
+                            scaledCapsule
+                            morePanelBubble
+                        } else {
+                            morePanelBubble
+                            scaledCapsule
                         }
-                        capsule
-                            .frame(width: DYConceptMetrics.width * scale,
-                                   height: DYConceptMetrics.navHeight(items: entries.count) * scale,
-                                   alignment: .bottomTrailing)
                     }
                 }
             }
-            .padding(.trailing, railEdge)
+            .padding(onLeft ? .leading : .trailing, railEdge)
             .padding(.bottom, DYConceptMetrics.bottom)
         }
         .onChange(of: immersive) { _, on in if on { moreOpen = false } }
@@ -334,6 +347,19 @@ struct DYConceptNavCapsule: View {
         guard open != moreOpen else { return }
         // 弹出用低阻尼弹簧（会冲过头再回来，像「咚」一下）；收回用短促的缓入，不拖泥带水
         withAnimation(open ? .spring(response: 0.34, dampingFraction: 0.55) : .easeIn(duration: 0.16)) { moreOpen = open }
+    }
+
+    /// 展开的「更多」面板（含弹出 / 收回动画）
+    @ViewBuilder private var morePanelBubble: some View {
+        if moreOpen {
+            morePanel
+                .padding(.bottom, (DYConceptMetrics.navPadding + DYConceptMetrics.navItemHeight / 2) * railScale
+                         - DYConceptMetrics.bubbleTailBottom)
+                // 弹出：从「更多」那格「咚」地蹦出来（过冲回弹）；收回：快速缩回那格
+                .transition(.asymmetric(
+                    insertion: .scale(scale: 0.1, anchor: onLeft ? .bottomLeading : .bottomTrailing).combined(with: .opacity),
+                    removal: .scale(scale: 0.3, anchor: onLeft ? .bottomLeading : .bottomTrailing).combined(with: .opacity)))
+        }
     }
 
     /// 「更多」玻璃对话框：三列图标格，右缘尖角指向「更多」那格
@@ -359,10 +385,11 @@ struct DYConceptNavCapsule: View {
             if showsSpeedRow { speedRow }
         }
         .padding(14)
-        .padding(.trailing, DYConceptMetrics.bubbleTail)
+        .padding(onLeft ? .leading : .trailing, DYConceptMetrics.bubbleTail)
         .frame(width: DYConceptMetrics.moreTile * 3 + 6 * 2 + 28 + DYConceptMetrics.bubbleTail)
         .glassEffect(.regular.tint(Color.black.opacity(0.6)),
-                     in: DYSpeechBubble(radius: 26, tail: DYConceptMetrics.bubbleTail, tailBottom: DYConceptMetrics.bubbleTailBottom))
+                     in: DYSpeechBubble(radius: 26, tail: DYConceptMetrics.bubbleTail,
+                                        tailBottom: DYConceptMetrics.bubbleTailBottom, tailOnLeading: onLeft))
         .environment(\.colorScheme, .dark)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("douyin.concept.morePanel")
@@ -438,8 +465,8 @@ struct DYConceptNavCapsule: View {
         }
         .padding(.vertical, DYConceptMetrics.navPadding)
         .frame(width: DYConceptMetrics.width)
-        // 浅黑玻璃：和上面的按钮列区分开
-        .glassEffect(.regular.tint(Color.black.opacity(DYConceptMetrics.navTint)), in: .capsule)
+        // 玻璃底颜色跟设置走（默认浅黑，和上面的按钮列区分开）
+        .modifier(DYNavTintGlass())
         .environment(\.colorScheme, .dark)
         .overlay {
             if progressRing { DYConceptProgressRing().padding(-DYConceptProgressRing.outset) }
@@ -456,8 +483,8 @@ struct DYConceptNavCapsule: View {
                     list[to].action()
                 }
         )
-        .overlay(alignment: .topTrailing) { lens(list) }
-        .scaleEffect(touch == nil ? railScale : railScale * 1.1, anchor: .bottomTrailing)
+        .overlay(alignment: onLeft ? .topLeading : .topTrailing) { lens(list) }
+        .scaleEffect(touch == nil ? railScale : railScale * 1.1, anchor: onLeft ? .bottomLeading : .bottomTrailing)
         .animation(.spring(response: 0.28, dampingFraction: 0.72), value: touch)
         .sensoryFeedback(.selection, trigger: touch?.current)
     }
@@ -470,7 +497,9 @@ struct DYConceptNavCapsule: View {
     private func cell(_ e: Entry, index i: Int) -> some View {
         let glyph = Image(systemName: e.icon)
             .font(.system(size: 19, weight: e.selected ? .semibold : .regular, design: .rounded))
-            .foregroundStyle(Color.white.opacity(e.selected ? 1 : 0.62))
+            .foregroundStyle(navGlyph.opacity(e.selected ? 1 : 0.62))
+            // 彩虹 / 透明底颜色不定（黄色段、浅色画面）：图标垫一层淡阴影，任何底色都看得清
+            .shadow(color: Color.black.opacity(navGlyphShadow ? 0.5 : 0), radius: 1.5, y: 0.5)
             .overlay(alignment: .topTrailing) {
                 if e.id == "messages" && unread > 0 {
                     Text(unreadText)
@@ -522,35 +551,52 @@ struct DYConceptNavCapsule: View {
             let e = list[t.current]
             let d: CGFloat = 54
             HStack(spacing: 6) {
-                Text(e.title)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.white)
-                    .fixedSize()
-                    .padding(.horizontal, 12).frame(height: 32)
-                    .glassEffect(.regular.tint(Color.black.opacity(0.6)), in: .capsule)
-                Image(systemName: e.icon)
-                    .font(.system(size: 30, weight: .semibold, design: .rounded))
-                    .foregroundStyle(.white)
-                    .frame(width: d, height: d)
-                    .glassEffect(.clear, in: .circle)
-                    .overlay(Circle().strokeBorder(Color.white.opacity(0.45), lineWidth: 1))
+                if onLeft {
+                    lensIcon(e, d: d)
+                    lensTitle(e)
+                } else {
+                    lensTitle(e)
+                    lensIcon(e, d: d)
+                }
             }
             .environment(\.colorScheme, .dark)
-            .offset(x: (d - DYConceptMetrics.width) / 2 - 2,
+            .offset(x: onLeft ? -(d - DYConceptMetrics.width) / 2 + 2 : (d - DYConceptMetrics.width) / 2 - 2,
                     y: DYConceptMetrics.navPadding + DYConceptMetrics.navItemHeight * (CGFloat(t.current) + 0.5) - d / 2)
             .allowsHitTesting(false)
-            .transition(.scale(scale: 0.6, anchor: .trailing).combined(with: .opacity))
+            .transition(.scale(scale: 0.6, anchor: onLeft ? .leading : .trailing).combined(with: .opacity))
             .accessibilityHidden(true)
         }
     }
+
+    /// 放大镜里的文字标签
+    private func lensTitle(_ e: Entry) -> some View {
+        Text(e.title)
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(.white)
+            .fixedSize()
+            .padding(.horizontal, 12).frame(height: 32)
+            .glassEffect(.regular.tint(Color.black.opacity(0.6)), in: .capsule)
+    }
+
+    /// 放大镜里的大图标
+    private func lensIcon(_ e: Entry, d: CGFloat) -> some View {
+        Image(systemName: e.icon)
+            .font(.system(size: 30, weight: .semibold, design: .rounded))
+            .foregroundStyle(.white)
+            .frame(width: d, height: d)
+            .glassEffect(.clear, in: .circle)
+            .overlay(Circle().strokeBorder(Color.white.opacity(0.45), lineWidth: 1))
+    }
 }
 
-/// 漫画对话框：圆角矩形 + 右缘一个弯弯的尖角（尖角指向右边的「更多」）
+/// 漫画对话框：圆角矩形 + 一缘一个弯弯的尖角（尖角指向「更多」那一格）
 struct DYSpeechBubble: Shape {
     var radius: CGFloat
     var tail: CGFloat
     /// 尖角中心离底边的距离
     var tailBottom: CGFloat
+    /// 尖角在左边（胶囊靠左时面板长在胶囊右侧，尖角朝左指向胶囊）
+    var tailOnLeading = false
 
     func path(in rect: CGRect) -> Path {
         let body = CGRect(x: rect.minX, y: rect.minY, width: rect.width - tail, height: rect.height)
@@ -576,7 +622,10 @@ struct DYSpeechBubble: Shape {
         p.addArc(center: CGPoint(x: body.minX + r, y: body.minY + r), radius: r,
                  startAngle: .degrees(180), endAngle: .degrees(270), clockwise: false)
         p.closeSubpath()
-        return p
+        guard tailOnLeading else { return p }
+        // 左右镜像：尖角换到左缘，圆角矩形位置不变
+        return p.applying(CGAffineTransform(scaleX: -1, y: 1)
+            .concatenating(CGAffineTransform(translationX: rect.width, y: 0)))
     }
 }
 
@@ -699,6 +748,8 @@ final class DYRainbowCapsuleView: UIView {
     private let glowBox = CALayer(), glowGradient = CAGradientLayer(), glowMask = CAShapeLayer()
     private var last: Double = -1
     private var lineWidth: CGFloat = 1.2
+    // 仅加粗已播放的彩线，底轨和柔光保持原宽，避免跟深色胶囊的描边混在一起。
+    private var progressScale: CGFloat = 1.5
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -736,6 +787,7 @@ final class DYRainbowCapsuleView: UIView {
 
     /// 灵动岛外圈用：更粗、更亮（导航胶囊外圈保持默认的淡反光）
     func setStyle(width: CGFloat, line: Float, glow: Float, track trackAlpha: CGFloat) {
+        progressScale = 1
         baseWidth = width; lineWidth = width
         lineOpacity = line; glowOpacity = glow
         lineBox.opacity = line; glowBox.opacity = glow
@@ -765,12 +817,13 @@ final class DYRainbowCapsuleView: UIView {
     override func layoutSubviews() {
         super.layoutSubviews()
         CATransaction.begin(); CATransaction.setDisableActions(true)
-        let path = Self.capsulePath(bounds.insetBy(dx: lineWidth / 2, dy: lineWidth / 2))
+        let progressWidth = lineWidth * progressScale
+        let path = Self.capsulePath(bounds.insetBy(dx: progressWidth / 2, dy: progressWidth / 2))
         // 渐变层做成覆盖整块的正方形，转起来不露角
         let side = hypot(bounds.width, bounds.height) + 24
         let square = CGRect(x: bounds.midX - side / 2, y: bounds.midY - side / 2, width: side, height: side)
         track.frame = bounds; track.path = path; track.lineWidth = lineWidth
-        for (box, gradient, mask, width) in [(lineBox, lineGradient, lineMask, lineWidth), (glowBox, glowGradient, glowMask, lineWidth * 3.5)] {
+        for (box, gradient, mask, width) in [(lineBox, lineGradient, lineMask, progressWidth), (glowBox, glowGradient, glowMask, lineWidth * 3.5)] {
             box.frame = bounds
             gradient.frame = square
             mask.frame = bounds
