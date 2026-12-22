@@ -544,6 +544,9 @@ struct PlayerPage: View {
     @State private var lockedBoost = false
     /// 界面上的倍速按钮给「本条视频」选的速度：只作用当前这条，滑走即清掉、回到设置里的速度
     @State private var rateOverride: Double?
+    /// 左上角倍速短显开关：刚锁定或刚切速时短显 2 秒即自动淡出，不再常驻挡画面
+    @State private var speedHintVisible = false
+    @State private var speedHintTask: Task<Void, Never>?
     private static let cycleRates = [0.75, 1.0, 1.25, 1.5, 2.0]
 
     /// 当前实际速度：本视频锁了 2 倍就 2 倍，否则跟设置走
@@ -723,7 +726,7 @@ struct PlayerPage: View {
             if seeking {
                 seekHUD
             }
-            if !usesClassicVideoLayout && !cleanScreen && isActive && !isPlaying && (player != nil || vlc != nil) && !seeking {
+            if !cleanScreen && isActive && !isPlaying && (player != nil || vlc != nil) && !seeking && (!usesClassicVideoLayout || !showsVideoAboveComments) {
                 pausedIndicator
             }
         }
@@ -731,10 +734,11 @@ struct PlayerPage: View {
             VStack(alignment: .leading, spacing: 6) {
                 playbackBadge(offlinePosition: offlinePosition)
                     .allowsHitTesting(false)
-                // 平时不显示：长按下滑锁定倍速后才出现（之后点它在各档间切），滑走即收
-                if isActive, !cleanScreen, !seeking, canControlPlayback, player != nil || vlc != nil,
+                // 平时不常驻左上角：仅在刚锁定或刚切速后的 2 秒短显窗口内出现（单胶囊，不与提示条叠层），自动淡出；暂停时可在画面中央时间旁随时切换
+                if isActive, !cleanScreen, !seeking, !rateBoost, isPlaying, speedHintVisible, canControlPlayback, player != nil || vlc != nil,
                    lockedBoost || rateOverride != nil {
-                    speedButton.opacity(rateBoost ? 0 : 1)
+                    speedButton
+                        .transition(.opacity)
                 }
                 if isActive, !seeking, !showsVideoAboveComments, isZoomed {
                     zoomResetButton.opacity(rateBoost ? 0 : 1)
@@ -744,6 +748,7 @@ struct PlayerPage: View {
             .padding(.leading, 14)
             .padding(.top, DYDuoMetrics.isDuoHardware ? 66 * ui : DYDuoMetrics.windowSafeTop + 56)
             .animation(commentReduceMotion ? nil : .easeOut(duration: 0.18), value: offlineBadgeVisible)
+            .animation(commentReduceMotion ? nil : .easeOut(duration: 0.2), value: speedHintVisible)
         }
         .overlay(alignment: .bottom) {
             // 沉浸模式平时不画进度条；横滑快进期间临时显示一条只读进度，松手即收
@@ -940,14 +945,23 @@ struct PlayerPage: View {
             applyRate(rateBoost ? 2 : newRate)
         }
         // 倍速按钮：只改当前这条
-        .onChange(of: rateOverride) { _, _ in
+        .onChange(of: rateOverride) { _, next in
             guard isActive else { return }
             if !rateBoost { lockedBoost = false }
             applyRate(rateBoost ? 2 : liveRate)
+            if next != nil, isPlaying { flashSpeedHint() }
         }
         // 锁定/解锁（含锁屏控件改速度）：交给独立音频引擎即时生效
-        .onChange(of: lockedBoost) { _, _ in
+        .onChange(of: lockedBoost) { _, locked in
             if vlc == nil, isPlaying, !rateBoost { seamAudio.setRate(Float(effectiveRate)) }
+            if locked, isActive, !rateBoost, isPlaying { flashSpeedHint() }
+            if !locked { hideSpeedHint() }
+        }
+        .onChange(of: rateBoost) { was, now in
+            if was, !now, lockedBoost, isActive, isPlaying { flashSpeedHint() }
+        }
+        .onChange(of: isPlaying) { _, playing in
+            if !playing { hideSpeedHint() }
         }
         .onChange(of: isActive) { _, active in
             playbackIsActive = active
@@ -960,7 +974,7 @@ struct PlayerPage: View {
                 vlcDeadline?.cancel()
                 vlcDeadline = nil
             }
-            if !active { lockedBoost = false; rateOverride = nil; resetZoom() }   // 滑走就解锁：只锁「当前这条」
+            if !active { lockedBoost = false; rateOverride = nil; hideSpeedHint(); resetZoom() }   // 滑走就解锁：只锁「当前这条」
             if active { bindRemote() }
             // Returning from a search result is not a request to play a video
             // the user paused before opening search.
@@ -1102,6 +1116,23 @@ struct PlayerPage: View {
             seamAudio.setRate(Float(target))
             dmClock.sync(seamAudio.currentMediaTime ?? player?.currentTime().seconds ?? current, playing: isPlaying, rate: target)
         }
+    }
+
+    private func flashSpeedHint() {
+        speedHintTask?.cancel()
+        speedHintVisible = true
+        speedHintTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(2))
+            guard !Task.isCancelled else { return }
+            speedHintVisible = false
+            speedHintTask = nil
+        }
+    }
+
+    private func hideSpeedHint() {
+        speedHintTask?.cancel()
+        speedHintTask = nil
+        speedHintVisible = false
     }
 
     /// 倍速按钮：点击直接从 0.75 / 1 / 1.25 / 1.5 / 2 选档，只作用当前这条
@@ -1276,18 +1307,57 @@ struct PlayerPage: View {
                 .font(.system(size: 52 * ui))
                 .foregroundStyle(.white.opacity(usesClassicVideoLayout ? 0.75 : 0.9))
                 .themeShadow(.mediaLabel)
-            if duration.isFinite, duration > 0 {
-                DDClockReader(clock: clock) { cur in
-                    Text("\(fmt(cur)) / \(fmt(duration))")
-                        .font(.caption.weight(.semibold)).monospacedDigit()
-                        .foregroundStyle(.white.opacity(0.92))
-                        .padding(.horizontal, 10).padding(.vertical, 4)
-                        .background(.black.opacity(0.45), in: .capsule)
+                .allowsHitTesting(false)
+            HStack(spacing: 8) {
+                if duration.isFinite, duration > 0 {
+                    DDClockReader(clock: clock) { cur in
+                        Text("\(fmt(cur)) / \(fmt(duration))")
+                            .font(.caption.weight(.semibold)).monospacedDigit()
+                            .foregroundStyle(.white.opacity(0.92))
+                            .padding(.horizontal, 10).padding(.vertical, 6)
+                            .background(.black.opacity(0.45), in: .capsule)
+                    }
+                    .accessibilityIdentifier("douyin.video.pausedTime")
+                    .allowsHitTesting(false)
                 }
-                .accessibilityIdentifier("douyin.video.pausedTime")
+                if canControlPlayback {
+                    pausedSpeedButton
+                }
             }
         }
-        .allowsHitTesting(false)
+    }
+
+    /// 暂停态时间胶囊旁的轻量倍速选档按钮：单手拇指顺手可点，继续播放后自动消失，不常驻挡画面
+    private var pausedSpeedButton: some View {
+        let now = effectiveRate
+        let activeRate = abs(now - 1.0) >= 0.01
+        return Menu {
+            Picker("倍速", selection: Binding(
+                get: { now },
+                set: { rateOverride = $0 })) {
+                ForEach(Self.cycleRates, id: \.self) { r in
+                    Text(DYConceptMetrics.rateTitle(r)).tag(r)
+                }
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "speedometer")
+                    .font(.system(size: 10, weight: .semibold))
+                Text(rateText(now))
+                    .font(.caption.weight(.semibold)).monospacedDigit()
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.system(size: 8, weight: .bold))
+                    .opacity(0.75)
+            }
+            .foregroundStyle(activeRate ? Color.yellow : .white.opacity(0.92))
+            .padding(.horizontal, 10).padding(.vertical, 6)
+            .background(.black.opacity(0.45), in: .capsule)
+            .contentShape(Rectangle())
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .accessibilityLabel("倍速 " + rateText(now))
+        .accessibilityIdentifier("douyin.video.pausedSpeed")
     }
 
     private var zoomResetButton: some View {
@@ -1328,8 +1398,8 @@ struct PlayerPage: View {
                     .modifier(DYClosedPortraitAlignment(viewport: geometry.size,
                                                        videoAspect: videoAspect, fills: fillsVideoPlane,
                                                        raisesFit: !showsVideoAboveComments))
-                if !cleanScreen && isActive && !isPlaying && (player != nil || vlc != nil) && !seeking {
-                    pausedIndicator
+                if showsVideoAboveComments && !cleanScreen && isActive && !isPlaying && (player != nil || vlc != nil) && !seeking {
+                    Image(systemName: "play.fill").font(.system(size: 52 * ui)).foregroundStyle(.white.opacity(0.75))
                 }
             }
             .frame(width: geometry.size.width, height: geometry.size.height)
@@ -1461,7 +1531,7 @@ struct PlayerPage: View {
             if !rateBoost, !seeking, offlineBadgeVisible || voiceOver,
                let position = offlinePosition, let offlineContext {
                 DYOfflinePlaybackIndicator(position: position, total: offlineContext.total)
-            } else if actualRate != 1 {
+            } else if rateBoost {
                 playbackSpeedBadge
             }
         }
