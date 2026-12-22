@@ -908,13 +908,24 @@ struct PlayerPage: View {
             guard let p = player, vlc == nil else { return }
             bindSeamlessAudio(to: p, initialPos: p.currentTime().seconds, active: isActive, playing: isPlaying)
         }
-        .onChange(of: rateBoost) { _, on in boost?.boosting = on }
+    }
+
+    private func applyStateSyncModifiers<V: View>(_ view: V) -> some View {
+        view
+        .onChange(of: rateBoost) { was, on in
+            boost?.boosting = on
+            if was, !on, lockedBoost, isActive, isPlaying { flashSpeedHint() }
+        }
         // ⚠️ 不能在 current 的 setter 里直接推：setter 常在播放器时间回调里调，那个闭包捕获的是旧的 PlayerPage 副本，
         // 里面的 isActive 是挂回调时的值（预热时 = false）→ 极简模式进度环永远不动。
         // onReceive 每次都用当前这一版视图跑，且不会让 PlayerPage 整页重算。
         .onReceive(clock.$current) { _ in pushRailProgress(); syncTouchpad() }
         .onChange(of: touchpadEngaged) { _, _ in syncTouchpad() }
-        .onChange(of: isPlaying) { _, _ in syncTouchpad(); syncScreenAwake() }
+        .onChange(of: isPlaying) { _, playing in
+            syncTouchpad()
+            syncScreenAwake()
+            if !playing { hideSpeedHint() }
+        }
         .onChange(of: userPaused) { _, paused in
             DYPlaybackVisibility.shared.report(playbackID, active: isActive, userPaused: paused)
             syncScreenAwake()
@@ -957,12 +968,10 @@ struct PlayerPage: View {
             if locked, isActive, !rateBoost, isPlaying { flashSpeedHint() }
             if !locked { hideSpeedHint() }
         }
-        .onChange(of: rateBoost) { was, now in
-            if was, !now, lockedBoost, isActive, isPlaying { flashSpeedHint() }
-        }
-        .onChange(of: isPlaying) { _, playing in
-            if !playing { hideSpeedHint() }
-        }
+    }
+
+    private func applyActivationModifier<V: View>(_ view: V) -> some View {
+        view
         .onChange(of: isActive) { _, active in
             playbackIsActive = active
             if active { syncTouchpad() } else { releaseTouchpad() }
@@ -1445,7 +1454,7 @@ struct PlayerPage: View {
     }
 
     private func applyPageModifiers<V: View>(_ view: V) -> some View {
-        view
+        applyActivationModifier(applyStateSyncModifiers(view))
             .modifier(DDClipIf(on: isZoomed))
             .onChange(of: showsVideoAboveComments) { _, lifted in if lifted { resetZoom() } }
             .onReceive(NotificationCenter.default.publisher(for: .dySeekVideo)) { handleSeekNotification($0) }
