@@ -2498,7 +2498,7 @@ struct DYUpstreamFeedScreen: DYRecommendFeedHost {
             }
             if showComments || commentsActiveFlag || commentRailSettle {
                 pendingAuthorTask = Task { @MainActor in
-                    try? await Task.sleep(for: .milliseconds(320))
+                    try? await Task.sleep(for: .milliseconds(120))
                     guard !Task.isCancelled, authorTarget == target else { return }
                     pendingAuthorTask = nil
                     presentedAuthor = target
@@ -2629,8 +2629,8 @@ struct DYUpstreamFeedScreen: DYRecommendFeedHost {
     /// 右侧按钮列要不要收起：评论打开期间，以及评论面板滑下去的那段动画里。
     /// 按钮列画在这一层（评论区在视频页里面），面板收起时按钮列回来早了会压在面板上。
     private var commentChromeHidden: Bool { commentsOpen || commentRailSettle }
-    /// 评论面板下滑动画（.snappy）时长，按钮列等这么久再回来
-    private static let commentRailSettleDelay: Duration = .milliseconds(400)
+    /// 评论面板退场收尾缓冲（底部面板已走无系统转场短时滑出，此处只需覆盖侧栏收起动画）
+    private static let commentRailSettleDelay: Duration = .milliseconds(180)
 
     private func settleCommentRail() {
         commentRailSettle = true
@@ -6188,6 +6188,8 @@ struct DYCommentPanel: View {
     @Environment(\.dyOpenSearch) private var openSearch
     @Environment(\.dyOpenCommentAuthor) private var openCommentAuthor
     @Environment(\.dySheetExpand) private var sheetExpand
+    @Environment(\.dySheetClose) private var sheetClose
+    private var effectiveClose: (() -> Void)? { onClose == nil ? nil : (sheetClose ?? onClose) }
     @State private var listAtTop = true
     @State private var bottomSafeArea = DYDuoMetrics.windowBottomInset
     /// 评论区位置记忆：当前屏幕最上面那条一级评论（关掉再开时滚回这里）
@@ -6220,7 +6222,7 @@ struct DYCommentPanel: View {
 
     private var captionHeader: some View {
         VStack(spacing: 0) {
-            DYVideoCaptionHeader(bridge: bridge, aweme: aweme, onClose: onClose,
+            DYVideoCaptionHeader(bridge: bridge, aweme: aweme, onClose: effectiveClose,
                                  authorTrailingInset: max(0, headerTrailingInset - trailingInset),
                                  closeAtLeading: horizontalStatus,
                                  stacksAuthorInfo: horizontalStatus)
@@ -6256,8 +6258,8 @@ struct DYCommentPanel: View {
 
     @ViewBuilder
     private var closeButton: some View {
-        if !showsCaption, let onClose {
-            Button(action: onClose) {
+        if !showsCaption, let close = effectiveClose {
+            Button(action: close) {
                 Image(systemName: "xmark").font(.subheadline.weight(.semibold))
                     .frame(width: 44, height: 44)
                     .contentShape(Rectangle())
@@ -6273,8 +6275,8 @@ struct DYCommentPanel: View {
             Group {
                 if horizontalStatus && !showsCaption {
                     HStack(spacing: 4) {
-                        if let onClose {
-                            DYHorizontalCommentCloseButton(tint: UIColor(Color.themeTextPrimary), onClose: onClose)
+                        if let close = effectiveClose {
+                            DYHorizontalCommentCloseButton(tint: UIColor(Color.themeTextPrimary), onClose: close)
                                 .frame(width: 44, height: 44)
                         }
                         HStack(spacing: 0) {
@@ -6283,7 +6285,7 @@ struct DYCommentPanel: View {
                         }
                         .frame(minHeight: 44)
                         .contentShape(Rectangle())
-                        .modifier(DYPanelDismissGesture(allowsSwipeRight: true, onClose: onClose))
+                        .modifier(DYPanelDismissGesture(allowsSwipeRight: true, onClose: effectiveClose))
                     }
                     .frame(minHeight: max(44, DYDuoMetrics.windowSafeTop))
                 } else {
@@ -6305,7 +6307,7 @@ struct DYCommentPanel: View {
         .contentShape(Rectangle())
         .modifier(DYPanelDismissGesture(allowsSwipeRight: true,
                                         allowsExpand: !showsCaption,
-                                        onClose: horizontalStatus && !showsCaption ? nil : onClose))
+                                        onClose: horizontalStatus && !showsCaption ? nil : effectiveClose))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("douyin.comments.header")
     }
@@ -6337,8 +6339,8 @@ struct DYCommentPanel: View {
                     .accessibilityLabel(sheetExpand.isExpanded ? "退出全屏" : "全屏显示")
                     .accessibilityIdentifier("douyin.comments.expand")
                 }
-                if let onClose {
-                    Button(action: onClose) { Image(systemName: "xmark").font(.subheadline.weight(.semibold)) }
+                if let close = effectiveClose {
+                    Button(action: close) { Image(systemName: "xmark").font(.subheadline.weight(.semibold)) }
                         .buttonStyle(.plain)
                         .accessibilityIdentifier("douyin.comments.close")
                 }
@@ -6349,7 +6351,7 @@ struct DYCommentPanel: View {
             // 外层已按系统竖栏缩窄过面板时不再重复让位
             .padding(.trailing, hSize == .regular && !trailingCleared ? 88 : 0)
             .contentShape(Rectangle())
-            .modifier(DYPanelDismissGesture(allowsSwipeRight: true, allowsExpand: true, onClose: onClose))
+            .modifier(DYPanelDismissGesture(allowsSwipeRight: true, allowsExpand: true, onClose: effectiveClose))
             Divider()
             ScrollViewReader { proxy in
             ScrollView {
@@ -6379,7 +6381,7 @@ struct DYCommentPanel: View {
                 .padding(16)
             }
             .modifier(DYScrollTopObserver(atTop: $listAtTop))
-            .modifier(DYPanelDismissGesture(isAtTop: listAtTop, allowsSwipeRight: true, onClose: onClose))
+            .modifier(DYPanelDismissGesture(isAtTop: listAtTop, allowsSwipeRight: true, onClose: effectiveClose))
             .accessibilityIdentifier("douyin.comments.list")
             .modifier(DYCommentTopTracker(ids: items.map(\.id), top: $topVisibleID, paused: restoringScroll))
             .onChange(of: pendingRestoreID) { _, id in restoreUpstreamCommentPosition(proxy, to: id) }
@@ -6465,7 +6467,7 @@ struct DYCommentPanel: View {
                 }
                 .clipped()
                 .modifier(DYScrollTopObserver(atTop: $listAtTop))
-                .modifier(DYPanelDismissGesture(isAtTop: listAtTop, allowsSwipeRight: true, onClose: onClose))
+                .modifier(DYPanelDismissGesture(isAtTop: listAtTop, allowsSwipeRight: true, onClose: effectiveClose))
                 .accessibilityIdentifier("douyin.comments.list")
                 .modifier(DYCommentTopTracker(ids: items.map(\.id), top: $topVisibleID, paused: restoringScroll))
                 .task(id: pendingRestoreID) {

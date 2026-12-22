@@ -503,6 +503,8 @@ struct DYSheetExpandActions {
 extension EnvironmentValues {
     @Entry var dySheetDrag: DYSheetDragActions? = nil
     @Entry var dySheetExpand: DYSheetExpandActions? = nil
+    /// 底部面板专用关闭回调：先走短时长线性滑出，再无动画卸载 fullScreenCover，避免系统退场尾帧吞掉紧接着的上滑切视频手势
+    @Entry var dySheetClose: (() -> Void)? = nil
 }
 
 /// Shared dismissal arbitration. A vertical scroll that began below the top
@@ -710,18 +712,43 @@ struct DYCommentBarPolicy: ViewModifier {
 
 /// Compact presentations reach the display edges. A full-screen presentation
 /// supplies modal focus/dismissal; only its bottom panel draws Liquid Glass.
+/// 禁用系统 fullScreenCover 默认整屏 coverVertical 过渡，改由面板按实际高度快速滑入/滑出，
+/// 退场到屏幕底沿即无动画卸载弹窗，消除系统转场尾帧吃掉「收起后立刻上滑切视频」手势的卡顿。
 private struct DYBottomSheetPresenter<Panel: View>: ViewModifier {
     @Binding var isPresented: Bool
     let kind: DYBottomSheetKind
     let hidesStatusBar: Bool
     @ViewBuilder var panel: () -> Panel
+    @State private var coverPresented = false
+
+    private func setCover(_ open: Bool, syncBinding: Bool = false) {
+        var tx = Transaction()
+        tx.disablesAnimations = true
+        withTransaction(tx) {
+            coverPresented = open
+            if syncBinding { isPresented = open }
+        }
+    }
 
     func body(content: Content) -> some View {
-        content.fullScreenCover(isPresented: $isPresented) {
-            DYEdgeBottomPanel(kind: kind, hidesStatusBar: hidesStatusBar, panel: panel)
-                .presentationBackground(.clear)
-                .dyCommentStatusVisibility(hidden: hidesStatusBar)
-        }
+        content
+            .onChange(of: isPresented, initial: true) { _, open in
+                if open != coverPresented { setCover(open) }
+            }
+            .background {
+                Color.clear
+                    .allowsHitTesting(false)
+                    .fullScreenCover(isPresented: $coverPresented, onDismiss: {
+                        if isPresented { isPresented = false }
+                    }) {
+                        DYEdgeBottomPanel(kind: kind, hidesStatusBar: hidesStatusBar, onFinishedDismiss: {
+                            setCover(false, syncBinding: true)
+                        }, panel: panel)
+                            .presentationBackground(.clear)
+                            .dyCommentStatusVisibility(hidden: hidesStatusBar)
+                    }
+                    .transaction { $0.disablesAnimations = true }
+            }
     }
 }
 
@@ -734,10 +761,49 @@ struct DYBottomPanelContentHeightKey: PreferenceKey {
 
 private struct DYEdgeBottomPanel<Panel: View>: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var contentHeight: CGFloat?
+    @State private var appeared = false
+    @State private var closing = false
+    @State private var exitOffset: CGFloat = 0
+    @State private var dismissTask: Task<Void, Never>?
     let kind: DYBottomSheetKind
     var hidesStatusBar = false
+    var onFinishedDismiss: (() -> Void)? = nil
     @ViewBuilder var panel: () -> Panel
+
+    private func finishNow() {
+        dismissTask?.cancel()
+        dismissTask = nil
+        if let onFinishedDismiss {
+            onFinishedDismiss()
+        } else {
+            dismiss()
+        }
+    }
+
+    private func closeAnimated(from currentOffset: CGFloat = 0, height currentHeight: CGFloat) {
+        guard !closing else { return }
+        closing = true
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        let remaining = max(0, currentHeight - max(0, currentOffset))
+        if reduceMotion || remaining <= 40 {
+            finishNow()
+            return
+        }
+        let ratio = min(1, remaining / max(currentHeight, 1))
+        let duration = min(0.15, max(0.06, Double(ratio) * 0.15))
+        withAnimation(.easeIn(duration: duration)) {
+            exitOffset = remaining + 12
+        }
+        let ms = Int((duration * 1000).rounded())
+        dismissTask?.cancel()
+        dismissTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(ms))
+            guard !Task.isCancelled else { return }
+            finishNow()
+        }
+    }
 
     var body: some View {
         let windowTop = hidesStatusBar ? 0 : DYDuoMetrics.windowSafeTop
@@ -756,21 +822,32 @@ private struct DYEdgeBottomPanel<Panel: View>: View {
             ZStack(alignment: .bottom) {
                 Color.clear.ignoresSafeArea()
                     .contentShape(Rectangle())
-                    .onTapGesture { dismiss() }
+                    .onTapGesture { closeAnimated(from: 0, height: panelHeight) }
                     .accessibilityHidden(true)
                 DYEdgePanelSurface(width: panelWidth, height: panelHeight,
                                    expandedHeight: expandedHeight, topSafeInset: topSafeInset,
-                                   onClose: { dismiss() }) {
+                                   onClose: { closeAnimated(from: 0, height: panelHeight) },
+                                   onCloseWithOffset: { offset, height in closeAnimated(from: offset, height: height) }) {
                     panel()
                         .onPreferenceChange(DYBottomPanelContentHeightKey.self) { height in
                             if height > 0 { contentHeight = height }
                         }
                 }
+                .offset(y: (appeared ? 0 : panelHeight) + exitOffset)
             }
+            .allowsHitTesting(!closing)
         }
         // Respect the keyboard, while the glass reaches the physical edges.
         .ignoresSafeArea(.container)
         .dyDisableVerticalToolbar()
+        .onAppear {
+            if reduceMotion { appeared = true }
+            else { withAnimation(.spring(duration: 0.24, bounce: 0)) { appeared = true } }
+        }
+        .onDisappear {
+            dismissTask?.cancel()
+            dismissTask = nil
+        }
     }
 }
 
@@ -783,6 +860,7 @@ private struct DYEdgePanelSurface<Panel: View>: View {
     var expandedHeight: CGFloat? = nil
     var topSafeInset: CGFloat = 0
     let onClose: () -> Void
+    var onCloseWithOffset: ((CGFloat, CGFloat) -> Void)? = nil
     @ViewBuilder var panel: () -> Panel
 
     var body: some View {
@@ -798,6 +876,10 @@ private struct DYEdgePanelSurface<Panel: View>: View {
         let cornerRadius = DDTheme.sheetCornerRadius * (1 - expandProgress)
         let currentTopInset = topSafeInset * expandProgress
         let snapAnimation: Animation? = reduceMotion ? nil : .snappy(duration: 0.26)
+        let closeAction: () -> Void = {
+            if let onCloseWithOffset { onCloseWithOffset(dragOffset, currentHeight) }
+            else { onClose() }
+        }
         let shape = UnevenRoundedRectangle(
             topLeadingRadius: cornerRadius,
             bottomLeadingRadius: 0,
@@ -806,6 +888,7 @@ private struct DYEdgePanelSurface<Panel: View>: View {
         VStack(spacing: 0) {
             panel()
                 .padding(.top, currentTopInset)
+                .environment(\.dySheetClose, onCloseWithOffset != nil ? closeAction : nil)
                 .environment(\.dySheetExpand, canExpand ? DYSheetExpandActions(isExpanded: activeExpanded) {
                     withAnimation(snapAnimation) {
                         isExpanded.toggle()
@@ -815,12 +898,12 @@ private struct DYEdgePanelSurface<Panel: View>: View {
                 .environment(\.dySheetDrag, DYSheetDragActions(update: { offset in
                     if rawDrag != offset { rawDrag = offset }
                 }, finish: { shouldClose in
-                    if shouldClose { onClose() }
+                    if shouldClose { closeAction() }
                     else { withAnimation(reduceMotion ? nil : .snappy(duration: 0.22)) { rawDrag = 0 } }
                 }, finishVertical: { down, up, translation, _ in
                     if activeExpanded {
                         if translation > span + 140 {
-                            onClose()
+                            closeAction()
                         } else if down {
                             withAnimation(snapAnimation) {
                                 isExpanded = false
@@ -830,7 +913,7 @@ private struct DYEdgePanelSurface<Panel: View>: View {
                             withAnimation(snapAnimation) { rawDrag = 0 }
                         }
                     } else if down {
-                        onClose()
+                        closeAction()
                     } else if canExpand && up {
                         withAnimation(snapAnimation) {
                             isExpanded = true
