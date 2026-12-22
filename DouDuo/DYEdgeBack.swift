@@ -8,9 +8,8 @@ enum DYSwipeLeftProfile {
     static let defaultOn = true
 }
 
-/// 左缘右滑返回上一层：在最左侧放一条窄的透明感应带，只接横向右滑，不叠加到内容手势上。
-/// 视频页（UIKit 手势宿主 + 分页 ScrollView）、图集、列表页都用同一套判定，
-/// 不依赖系统导航栈的返回手势（本工程大量页面是 fullScreenCover / 隐藏了系统返回键）。
+/// 左缘右滑返回上一层：通过 UIKit 手势按起手方向仲裁（仅在最左 stripWidth 内且明显向右横滑时才接管），
+/// 竖滑与点击 100% 透传，不再用透明 SwiftUI 挡板吃掉左侧首列作品的滚动与点击。
 struct DYEdgeBackStrip: ViewModifier {
     var enabled = true
     let action: () -> Void
@@ -24,24 +23,11 @@ struct DYEdgeBackStrip: ViewModifier {
     }
 
     func body(content: Content) -> some View {
-        content.overlay(alignment: .leading) {
-            if enabled {
-                Color.clear
-                    .frame(width: Self.stripWidth)
-                    .frame(maxHeight: .infinity)
-                    .contentShape(Rectangle())
-                    .gesture(
-                        DragGesture(minimumDistance: 8, coordinateSpace: .global)
-                            .onEnded { v in
-                                if Self.shouldGoBack(translation: v.translation, predicted: v.predictedEndTranslation) {
-                                    action()
-                                }
-                            }
-                    )
-                    .accessibilityHidden(true)
-                    .accessibilityIdentifier("douyin.edge.back")
-            }
-        }
+        content.background(
+            DYRightSwipeBackInstaller(enabled: enabled, edgeWidth: Self.stripWidth, onBack: action)
+                .frame(width: 0, height: 0)
+                .allowsHitTesting(false)
+        )
     }
 }
 
@@ -64,6 +50,7 @@ extension View {
 
 private struct DYRightSwipeBackInstaller: UIViewRepresentable {
     var enabled: Bool
+    var edgeWidth: CGFloat? = nil
     var onBack: () -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator() }
@@ -77,6 +64,7 @@ private struct DYRightSwipeBackInstaller: UIViewRepresentable {
 
     func updateUIView(_ view: AnchorView, context: Context) {
         context.coordinator.enabled = enabled
+        context.coordinator.edgeWidth = edgeWidth
         context.coordinator.onBack = onBack
         if let host = view.owningViewControllerView { context.coordinator.attach(to: host) }
     }
@@ -109,6 +97,7 @@ private struct DYRightSwipeBackInstaller: UIViewRepresentable {
 
     final class Coordinator: NSObject, UIGestureRecognizerDelegate {
         var enabled = true
+        var edgeWidth: CGFloat? = nil
         var onBack: () -> Void = {}
         private weak var host: UIView?
         private var pan: UIPanGestureRecognizer?
@@ -123,7 +112,7 @@ private struct DYRightSwipeBackInstaller: UIViewRepresentable {
             p.delaysTouchesBegan = false
             p.delaysTouchesEnded = false
             p.delegate = self
-            p.name = "douyin.rightSwipeBack"
+            p.name = edgeWidth == nil ? "douyin.rightSwipeBack" : "douyin.edgeSwipeBack"
             target.addGestureRecognizer(p)
             host = target
             pan = p
@@ -148,6 +137,10 @@ private struct DYRightSwipeBackInstaller: UIViewRepresentable {
 
         func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool {
             guard enabled, let pg = g as? UIPanGestureRecognizer, let v = pg.view else { return false }
+            if let edgeWidth {
+                let startX = pg.location(in: v).x - pg.translation(in: v).x
+                guard startX <= edgeWidth else { return false }
+            }
             let vel = pg.velocity(in: v)
             let tr = pg.translation(in: v)
             let dx = abs(vel.x) > 1 ? vel.x : tr.x

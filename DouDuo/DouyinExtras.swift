@@ -1788,15 +1788,6 @@ struct DYListPlayer: View {
             }
         }
         // 左缘右滑返回上一层（博主主页 / 我的 / 搜索结果 / 消息里点开的视频）
-        .environment(\.dyOpenCommentAuthor, offlineLibrary ? nil : { a in
-            let wasOpen = showComments
-            showComments = false
-            if wasOpen {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { openAuthor(a) }
-            } else {
-                openAuthor(a)
-            }
-        })
         .dyEdgeBack(enabled: searchSession == nil) { dismiss() }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(offlineLibrary ? "offline.library.content" : "douyin.list.player")
@@ -1871,12 +1862,12 @@ struct DYListPlayer: View {
             }
         }
         .environment(\.dyOpenSettings, { if !offlineLibrary { showSettings = true } })
-        // 评论区点头像 / 昵称：先收评论（底部弹层是全屏覆盖），等它退场再开作者主页，否则主页弹不出来
-        .environment(\.dyOpenCommentAuthor, { a in
+        // 评论区点头像 / 昵称：先收评论（底部弹层已走无动画卸载），短缓冲后开作者主页
+        .environment(\.dyOpenCommentAuthor, offlineLibrary ? nil : { a in
             guard requireConnection() else { return }
             let wasShowing = showComments
             showComments = false
-            DispatchQueue.main.asyncAfter(deadline: .now() + (wasShowing ? 0.35 : 0)) { openAuthor(a) }
+            DispatchQueue.main.asyncAfter(deadline: .now() + (wasShowing ? 0.1 : 0)) { openAuthor(a) }
         })
         .sheet(isPresented: $showSettings, onDismiss: { DDPlayback.shared.releaseCover() }) {
             DYSettingsScreen()
@@ -3755,7 +3746,6 @@ struct DYAuthorScreen: View {
         }
         .padding(.horizontal, 16)
         .background(Color.ddBackground)
-        .dyEdgeBack(enabled: edgeBackEnabled) { close() }
         .dyRightSwipeBack(enabled: edgeBackEnabled && player == nil && avatarPhoto == nil) { close() }
         .dyPhotoViewer($avatarPhoto)
         .accessibilityElement(children: .contain)

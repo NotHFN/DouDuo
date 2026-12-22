@@ -26,14 +26,43 @@ struct DYPhotoViewer: UIViewControllerRepresentable {
 }
 
 extension View {
-    /// 挂原生看大图：item 非 nil 时全屏淡入
+    /// 挂原生看大图：item 非 nil 时无系统转场淡入，关闭时同样无动画卸载 fullScreenCover，
+    /// 避免图片自己淡出/滑出后系统退场尾帧继续吃掉底下页面的点击与滑动。
     func dyPhotoViewer(_ item: Binding<DYPhotoViewerTarget?>) -> some View {
-        fullScreenCover(item: item) { t in
-            DYPhotoViewer(target: t) { item.wrappedValue = nil }
-                .ignoresSafeArea()
-                .presentationBackground(.clear)
+        modifier(DYPhotoViewerPresenter(item: item))
+    }
+}
+
+private struct DYPhotoViewerPresenter: ViewModifier {
+    @Binding var item: DYPhotoViewerTarget?
+    @State private var presented: DYPhotoViewerTarget?
+
+    private func setPresented(_ next: DYPhotoViewerTarget?, syncBinding: Bool = false) {
+        var tx = Transaction()
+        tx.disablesAnimations = true
+        withTransaction(tx) {
+            presented = next
+            if syncBinding { item = next }
         }
-        .transaction { if item.wrappedValue != nil { $0.disablesAnimations = true } }
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: item?.id, initial: true) { _, _ in
+                if presented?.id != item?.id { setPresented(item) }
+            }
+            .background {
+                Color.clear
+                    .allowsHitTesting(false)
+                    .fullScreenCover(item: $presented, onDismiss: {
+                        if item != nil { item = nil }
+                    }) { t in
+                        DYPhotoViewer(target: t) { setPresented(nil, syncBinding: true) }
+                            .ignoresSafeArea()
+                            .presentationBackground(.clear)
+                    }
+                    .transaction { $0.disablesAnimations = true }
+            }
     }
 }
 

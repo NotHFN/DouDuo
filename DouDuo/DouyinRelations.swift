@@ -217,7 +217,7 @@ struct DYRelationsScreen: View {
             }
         }
         .background(Color.ddBackground.ignoresSafeArea())
-        .dyEdgeBack { dismiss() }
+        .dyRightSwipeBack(enabled: open == nil) { dismiss() }
         .task { await model.loadMore() }
         .alert("移除这位粉丝？", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } })) {
             Button("移除", role: .destructive) {

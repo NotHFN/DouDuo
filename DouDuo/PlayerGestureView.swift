@@ -123,8 +123,9 @@ struct PlayerGestureView: UIViewRepresentable {
         init(_ p: PlayerGestureView) { parent = p }
 
         @objc func handleSingle(_ g: UITapGestureRecognizer) {
-            // UIKit may deliver a tap when a recognized hold ends.
-            if longActive || Date().timeIntervalSince(lastLongEnd) < 0.8 { return }
+            // UIKit may deliver a tap right as a recognized hold ends (< 0.12s);
+            // keep a short 0.22s guard so an intentional tap-to-pause after 2× boost works immediately.
+            if longActive || Date().timeIntervalSince(lastLongEnd) < 0.22 { return }
             parent.onSingleTap()
         }
 
